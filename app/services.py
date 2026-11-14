@@ -151,9 +151,32 @@ def _advance_generator(gen):
     return next(gen, None)
 
 
-async def _scan_all_platforms_impl() -> tuple[dict, dict]:
+# ── 스캔 범위(scope): "fast"=로컬 플랫폼, "slow"=SLOW_PLATFORMS(네트워크 드라이브), "all"=둘 다 ──
+# 다운로드는 로컬 폴더에 떨어지고 아카이빙만 네트워크 드라이브로 옮기므로, 외부 연동(webtoon-manager)이 "로컬만 훑어라"고 시킬 수 있어야
+# 30분짜리 네트워크 스캔이 도는 동안에도 다운로드 리포트가 기다리는 로컬 스캔은 몇 분 안에 끝난다. 두 범위는 서로 다른 레인(lane)으로 동시에 돈다.
+SCAN_LANES = ("fast", "slow")
+SCAN_SCOPES = SCAN_LANES + ("all",)
+
+
+def lanes_for(scope: str) -> tuple[str, ...]:
+    """범위가 실제로 돌리는 레인들 — all은 두 레인 모두."""
+    return SCAN_LANES if scope == "all" else (scope,)
+
+
+def platforms_in_scope(scope: str) -> list[str]:
+    """이 범위가 훑는 플랫폼 폴더들(스캔 순서: 로컬 먼저). fast는 SLOW_PLATFORMS가 아닌 것, slow는 SLOW_PLATFORMS인 것."""
+    return _filter_platforms(scan.list_platforms_in_scan_order(), scope)
+
+
+def _filter_platforms(platforms: list[str], scope: str) -> list[str]:
+    if scope == "all":
+        return platforms
+    return [p for p in platforms if scan.is_slow_platform(p) == (scope == "slow")]
+
+
+async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
     """
-    플랫폼을 하나씩(로컬 먼저, 네트워크 드라이브는 나중에) 스캔한다. 플랫폼 안에서도
+    주어진 플랫폼을 하나씩 스캔한다(한 레인 안에서는 순서대로). 플랫폼 안에서도
     "폴더 구조를 전부 훑고 나서 하나씩 스캔"이 아니라 "폴더 하나를 발견하는 즉시 그
     자리에서 스캔해서 반영"하는 스트리밍 방식이다 - 네트워크 드라이브에 폴더가 아주
     많으면 "폴더 구조 전체를 훑는 것" 자체가 오래 걸릴 수 있는데, 그걸 다 기다렸다가
@@ -165,12 +188,9 @@ async def _scan_all_platforms_impl() -> tuple[dict, dict]:
     자체는 스레드 안에서 계속 멈춰있을 수 있다 - 그래서 네트워크 플랫폼의 파일 I/O는
     run_platform_io()로 로컬과 격리된 전용 스레드풀에 보내서, 이런 일이 반복돼도 로컬
     플랫폼 작업까지 덩달아 느려지지 않게 한다.)
+    범위를 좁혀 스캔해도 다른 범위의 플랫폼은 건드리지 않는다(정리는 플랫폼 단위로만 한다).
     """
-    platforms = await asyncio.to_thread(scan.list_platforms_in_scan_order)
-    # 폴더 이름만 훑는 거라 거의 즉시 끝남 - 실제 시리즈 스캔이 끝나기 전에 먼저 기록해둬서,
-    # 프론트엔드가 "이런 플랫폼이 있다"를 미리 보여줄 수 있게 한다(플랫폼 필터 탭 등).
-    catalog.set_known_platforms(platforms)
-
+    log.info(f"'{lane}' 레인 스캔 시작: {platforms}")
     for platform in platforms:
         gen = scan.iter_platform_series_streaming(platform)
         seen_ids = set()
@@ -212,51 +232,76 @@ async def _scan_all_platforms_impl() -> tuple[dict, dict]:
             catalog.prune_platform_series(platform, seen_ids)
             catalog.prune_platform_folder_refs(platform, seen_refs)
         log.info(f"  - '{platform}' 스캔 완료 (시리즈 {len(seen_ids)}개, 폴더 발견 즉시 반영됨)")
+
+
+async def _run_lane(lane: str) -> None:
+    """레인 하나의 스캔 한 번: 플랫폼 목록(폴더 이름)은 전부 다시 읽어 기록하고, 이 레인의 플랫폼만 훑는다."""
+    all_platforms = await asyncio.to_thread(scan.list_platforms_in_scan_order)
+    # 폴더 이름만 훑는 거라 거의 즉시 끝남 - 실제 시리즈 스캔이 끝나기 전에 먼저 기록해둬서,
+    # 프론트엔드가 "이런 플랫폼이 있다"를 미리 보여줄 수 있게 한다(플랫폼 필터 탭 등). 범위와 상관없이 전체 목록이다.
+    catalog.set_known_platforms(all_platforms)
+    await _scan_platforms_impl(lane, _filter_platforms(all_platforms, lane))
+
+
+# ── 스캔은 레인마다 한 번에 하나만: 진행 중에 같은 레인이 또 요청되면(수동/자동 재스캔, 외부 연동) 그 스캔에 합류한다 ──
+# 네트워크 드라이브는 한 번 훑는 데 15~30분이 걸릴 수 있어서, 같은 폴더를 겹쳐서 훑는 것은 낭비일 뿐 아니라 서로 느리게 만든다.
+# 스캔은 별도 작업(task)으로 돌리고 요청은 그 결과를 기다리기만 한다(shield) — 요청이 끊겨도(연결 끊김 등) 스캔은 계속된다.
+_lane_tasks: dict[str, asyncio.Task | None] = {lane: None for lane in SCAN_LANES}
+_lane_finished_at: dict[str, str | None] = {lane: None for lane in SCAN_LANES}
+
+
+def is_scan_running(scope: str = "all") -> bool:
+    """이 범위의 레인 중 하나라도 도는 중인가."""
+    return any(_lane_tasks[lane] is not None and not _lane_tasks[lane].done() for lane in lanes_for(scope))
+
+
+def last_scan_finished_at(scope: str = "all") -> str | None:
+    """이 범위에서 가장 최근에 끝난 스캔의 종료 시각(ISO, UTC). 서버가 시작한 뒤 한 번도 끝나지 않았으면 None."""
+    finished = [t for lane in lanes_for(scope) if (t := _lane_finished_at[lane])]
+    return max(finished) if finished else None
+
+
+def scan_lane_status() -> dict[str, dict]:
+    """외부 연동에 돌려주는 레인별 상태: 도는 중인지, 마지막 종료 시각, 이 레인이 훑는 플랫폼."""
+    return {
+        lane: {"running": is_scan_running(lane), "last_scan_finished_at": _lane_finished_at[lane], "platforms": platforms_in_scope(lane)}
+        for lane in SCAN_LANES
+    }
+
+
+def _on_lane_done(lane: str, task: asyncio.Task) -> None:
+    _lane_finished_at[lane] = datetime.now(timezone.utc).isoformat()
+    if not task.cancelled() and task.exception() is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
+        log.error(f"'{lane}' 레인 재스캔 중 오류 발생", exc_info=task.exception())
+
+
+def _start_lane(lane: str) -> asyncio.Task:
+    if not is_scan_running(lane):
+        task = asyncio.ensure_future(_run_lane(lane))
+        task.add_done_callback(lambda t, lane=lane: _on_lane_done(lane, t))
+        _lane_tasks[lane] = task
+    return _lane_tasks[lane]
+
+
+async def scan_platforms(scope: str = "all") -> tuple[dict, dict]:
+    """범위의 레인들을 스캔하고(이미 도는 레인에는 합류) 모두 끝나면 카탈로그를 돌려준다. 한 레인이 오류로 끝나면 다른 레인은 계속 돌고 오류는 그대로 올라간다."""
+    await asyncio.shield(asyncio.gather(*(_start_lane(lane) for lane in lanes_for(scope))))
     return catalog.get_series_map(), catalog.get_chapters_map()
 
 
-# ── 스캔은 한 번에 하나만: 진행 중에 또 요청되면(수동/자동 재스캔, 외부 연동) 그 스캔에 합류한다 ──
-# 네트워크 드라이브는 한 번 훑는 데 15~30분이 걸릴 수 있어서, 같은 폴더를 겹쳐서 훑는 것은 낭비일 뿐 아니라 서로 느리게 만든다.
-# 스캔은 별도 작업(task)으로 돌리고 요청은 그 결과를 기다리기만 한다(shield) — 요청이 끊겨도(연결 끊김 등) 스캔은 계속된다.
-_scan_task: asyncio.Task | None = None
-_scan_finished_at: str | None = None
-
-
-def is_scan_running() -> bool:
-    return _scan_task is not None and not _scan_task.done()
-
-
-def last_scan_finished_at() -> str | None:
-    """마지막 스캔이 끝난 시각(ISO, UTC). 서버가 시작한 뒤 스캔이 한 번도 끝나지 않았으면 None."""
-    return _scan_finished_at
-
-
-def _on_scan_done(task: asyncio.Task) -> None:
-    global _scan_finished_at
-    _scan_finished_at = datetime.now(timezone.utc).isoformat()
-    if not task.cancelled() and task.exception() is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
-        log.error("재스캔 중 오류 발생", exc_info=task.exception())
-
-
-def _start_scan_task() -> asyncio.Task:
-    global _scan_task
-    if not is_scan_running():
-        _scan_task = asyncio.ensure_future(_scan_all_platforms_impl())
-        _scan_task.add_done_callback(_on_scan_done)
-    return _scan_task
-
-
 async def scan_all_platforms_incrementally() -> tuple[dict, dict]:
-    """라이브러리를 스캔한다(_scan_all_platforms_impl). 이미 스캔 중이면 새로 시작하지 않고 그 스캔이 끝나기를 기다려 같은 결과를 받는다."""
-    return await asyncio.shield(_start_scan_task())
+    """라이브러리 전체를 스캔한다(로컬·네트워크 레인 모두). 이미 스캔 중이면 새로 시작하지 않고 그 스캔이 끝나기를 기다려 같은 결과를 받는다."""
+    return await scan_platforms("all")
 
 
-def start_background_scan() -> bool:
-    """스캔을 시작하고 기다리지 않고 돌아온다. 이미 스캔 중이면 새로 시작하지 않고 False(진행 중인 스캔이 그대로 계속된다)."""
-    if is_scan_running():
-        return False
-    _start_scan_task()
-    return True
+def start_background_scan(scope: str = "all") -> bool:
+    """범위의 스캔을 시작하고 기다리지 않고 돌아온다. 레인을 하나라도 새로 시작했으면 True, 모두 이미 돌고 있었으면 False(진행 중인 스캔이 그대로 계속된다)."""
+    started = False
+    for lane in lanes_for(scope):
+        if not is_scan_running(lane):
+            _start_lane(lane)
+            started = True
+    return started
 
 
 _global_precompute_lock = asyncio.Lock()

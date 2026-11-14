@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, profiles, services
+from app import auth, catalog, profiles, services
 
 H = lambda token: {"X-Integration-Token": token}   # HTTP 헤더 값이라 영문/숫자/기호(ASCII) 토큰만 쓸 수 있다
 
@@ -19,8 +19,8 @@ H = lambda token: {"X-Integration-Token": token}   # HTTP 헤더 값이라 영�
 @pytest.fixture(autouse=True)
 def fresh_scan_state(monkeypatch):
     """스캔 진행 상태는 모듈 전역이라 앞 테스트의 값이 남지 않게 매번 비운다."""
-    monkeypatch.setattr(services, "_scan_task", None)
-    monkeypatch.setattr(services, "_scan_finished_at", None)
+    monkeypatch.setattr(services, "_lane_tasks", {lane: None for lane in services.SCAN_LANES})
+    monkeypatch.setattr(services, "_lane_finished_at", {lane: None for lane in services.SCAN_LANES})
 
 
 def test_disabled_without_token(client):
@@ -32,8 +32,8 @@ def test_disabled_without_token(client):
 def test_token_required(client, monkeypatch):
     """토큰이 없거나 틀리면 403, 맞으면 통과"""
     monkeypatch.setenv("INTEGRATION_TOKEN", "secret")
-    async def quick(): return {}, {}
-    monkeypatch.setattr(services, "_scan_all_platforms_impl", quick)
+    async def quick(lane, platforms): return None
+    monkeypatch.setattr(services, "_scan_platforms_impl", quick)
     assert client.post("/api/integration/rescan").status_code == 403
     assert client.post("/api/integration/rescan", headers=H("wrong")).status_code == 403
     assert client.get("/api/integration/scan-status", headers=H("wrong")).status_code == 403
@@ -48,20 +48,19 @@ def test_start_returns_immediately_and_reports_progress(library, monkeypatch):
 
     async def scenario():
         gate = asyncio.Event(); runs = []
-        async def slow():
-            runs.append(1)
+        async def slow(lane, platforms):
+            runs.append(lane)
             await gate.wait()
-            return {}, {}
-        monkeypatch.setattr(services, "_scan_all_platforms_impl", slow)
+        monkeypatch.setattr(services, "_scan_platforms_impl", slow)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main_module.app), base_url="http://test") as c:
             before = (await c.get("/api/integration/scan-status", headers=H("secret"))).json()
             assert before["running"] is False and before["last_scan_finished_at"] is None
             r = await asyncio.wait_for(c.post("/api/integration/rescan", headers=H("secret")), 2)         # 스캔이 안 끝나도 바로 돌아온다
-            assert r.json() == {"started": True, "running": True}
+            assert r.json() == {"started": True, "running": True, "scope": "all"}
             await asyncio.sleep(0)
             assert (await c.get("/api/integration/scan-status", headers=H("secret"))).json()["running"] is True
             again = (await c.post("/api/integration/rescan", headers=H("secret"))).json()
-            assert again == {"started": False, "running": True} and runs == [1]                       # 이미 스캔 중이면 새로 시작하지 않는다
+            assert again == {"started": False, "running": True, "scope": "all"} and sorted(runs) == ["fast", "slow"]   # 이미 스캔 중이면 새로 시작하지 않는다(두 레인 모두 합류)
             gate.set(); await asyncio.sleep(0.05)
             after = (await c.get("/api/integration/scan-status", headers=H("secret"))).json()
             assert after["running"] is False and after["last_scan_finished_at"]
@@ -74,17 +73,19 @@ def test_concurrent_scans_share_one_run_and_survive_cancel(library, monkeypatch)
     """GIVEN 스캔이 도는 중 WHEN 다른 곳(수동 재스캔/자동 재스캔)이 스캔을 요청 THEN 같은 스캔에 합류한다(두 번 훑지 않음). 요청이 취소돼도(연결 끊김) 스캔은 계속된다"""
     async def scenario():
         gate = asyncio.Event(); runs = []
-        async def slow():
-            runs.append(1); await gate.wait(); return {"a": 1}, {"b": 2}
-        monkeypatch.setattr(services, "_scan_all_platforms_impl", slow)
+        async def slow(lane, platforms):
+            runs.append(lane); await gate.wait()
+            catalog.add_series({"id": "a", "platform": "x", "name": "a", "chapters": []}, {"b": 2})
+        monkeypatch.setattr(services, "_scan_platforms_impl", slow)
         first = asyncio.ensure_future(services.scan_all_platforms_incrementally())
         second = asyncio.ensure_future(services.scan_all_platforms_incrementally())
         await asyncio.sleep(0.01)
-        assert runs == [1] and services.is_scan_running()
+        assert sorted(runs) == ["fast", "slow"] and services.is_scan_running()
         first.cancel()                                                             # 한 요청이 끊겨도
         await asyncio.sleep(0.01); assert services.is_scan_running()               # 스캔은 계속
         gate.set()
-        assert await second == ({"a": 1}, {"b": 2}) and not services.is_scan_running() and services.last_scan_finished_at()
+        series_map, chapters_map = await second
+        assert "a" in series_map and chapters_map == {"b": 2} and not services.is_scan_running() and services.last_scan_finished_at()
     asyncio.run(scenario())
 
 
@@ -92,14 +93,18 @@ def test_scan_error_does_not_break_later_scans(library, monkeypatch):
     """스캔이 오류로 끝나도 진행 중 표시가 남지 않고 다음 스캔을 시작할 수 있다"""
     async def scenario():
         calls = []
-        async def boom():
-            calls.append(1); raise RuntimeError("디스크 오류")
-        monkeypatch.setattr(services, "_scan_all_platforms_impl", boom)
+        async def boom(lane, platforms):
+            calls.append(lane); raise RuntimeError("디스크 오류")
+        monkeypatch.setattr(services, "_scan_platforms_impl", boom)
         with pytest.raises(RuntimeError):
             await services.scan_all_platforms_incrementally()
         assert not services.is_scan_running()
-        assert services.start_background_scan() is True; await asyncio.sleep(0.01)
-        assert not services.is_scan_running() and calls == [1, 1]
+        assert services.start_background_scan() is True
+        for _ in range(100):                                                       # 레인은 스레드풀에서 폴더 목록을 먼저 읽으므로 끝날 때까지 잠깐 기다린다
+            await asyncio.sleep(0.01)
+            if not services.is_scan_running():
+                break
+        assert not services.is_scan_running() and sorted(calls) == ["fast", "fast", "slow", "slow"]
     asyncio.run(scenario())
 
 
@@ -110,8 +115,8 @@ def profiles_on(library, monkeypatch):
     importlib.reload(main_module)
     auth.init_schema(); auth.ensure_admin_password_exists(); profiles.init_schema()
     created = profiles.create_profile("딸")
-    async def quick(): return {}, {}
-    monkeypatch.setattr(services, "_scan_all_platforms_impl", quick)
+    async def quick(lane, platforms): return None
+    monkeypatch.setattr(services, "_scan_platforms_impl", quick)
     with TestClient(main_module.app) as c:
         yield {"client": c, "token": created["token"]}
     monkeypatch.delenv("PROFILES_ENABLED", raising=False)
