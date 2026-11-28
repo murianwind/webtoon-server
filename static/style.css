@@ -818,6 +818,14 @@ a {
   background: rgba(255, 255, 255, 0.16);
 }
 
+/* 배속 버튼: "0.75x"/"1.75x"까지 들어가도록 32px 정사각형보다 넓게, 배속이 바뀌어도 상단바
+   배치가 흔들리지 않게 모든 배속에 같은 고정 폭을 쓴다. */
+.speed-control {
+  width: 48px;
+  padding: 0;
+  white-space: nowrap;
+}
+
 .reader-fullscreen .reader-topbar {
   /* 브라우저 전체 화면이 지원되지 않는 환경에서도 리더 자체가
      화면 전체를 사용하는 상태로 자동 복원되도록 함 */
