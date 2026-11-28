@@ -440,6 +440,10 @@ async def auto_rescan_loop() -> None:
             log.exception("자동 재스캔 중 오류 발생 - 다음 주기에 재시도")
 
 
+def _any_file_exists(paths) -> bool:
+    return any(os.path.isfile(path) for path in paths)
+
+
 async def ensure_cover_cached(series: dict) -> tuple[bytes, str] | None:
     """
     이 시리즈의 커버가 캐시에 없으면 지금 만들어서 캐시해두고, 결과를 반환한다
@@ -459,7 +463,12 @@ async def ensure_cover_cached(series: dict) -> tuple[bytes, str] | None:
 
     cached = covers.get_cached_cover(series_id, source_mtime)
     if cached:
-        return cached
+        # 정상 표지는 파일을 전혀 확인하지 않고 바로 쓴다. 1화 등이 없어 대신 만든 표지만, 건너뛴 회차가 다시
+        # 생겼는지 확인한다(수정 시각이 같게 복구되면 캐시 키가 그대로라 그냥 두면 대체 표지가 계속 나간다).
+        skipped = covers.cached_cover_skipped_paths(series_id)
+        if not skipped or not await run_platform_io(platform, _any_file_exists, skipped):
+            return cached
+        covers.drop_cached_cover(series_id)
 
     cover_path = series.get("cover_path")
     if cover_path:
@@ -467,18 +476,23 @@ async def ensure_cover_cached(series: dict) -> tuple[bytes, str] | None:
             platform, covers.generate_and_cache_cover_from_file, series_id, source_mtime, cover_path
         )
 
-    if not series["chapters"]:
-        return None
-    first_chapter = series["chapters"][0]
-    names = await run_platform_io(platform, scan.list_zip_image_names, first_chapter["path"])
-    if not names:
-        return None
-
-    return await run_platform_io(
-        platform,
-        covers.generate_and_cache_cover_from_zip,
-        series_id, source_mtime, first_chapter["path"], names[0],
-    )
+    # 표지 파일이 없으면 1화 첫 페이지를 쓴다. 1화가 읽은 회차라 아카이빙 등으로 옮겨졌는데 서버 목록은 재스캔
+    # 전이면 그 파일이 없으므로(표지 캐시는 서버를 재시작하면 비어 있다), 열 수 있는 첫 회차로 대신한다. 열 수
+    # 있는 회차가 하나도 없으면 표지가 없는 것으로 본다(None). 재스캔이 돌면 cover_mtime이 바뀌어 새로 만들어진다.
+    skipped_paths = []
+    for chapter in series["chapters"]:
+        try:
+            names = await run_platform_io(platform, scan.list_zip_image_names, chapter["path"])
+            if not names:
+                return None
+            return await run_platform_io(
+                platform,
+                covers.generate_and_cache_cover_from_zip,
+                series_id, source_mtime, chapter["path"], names[0], tuple(skipped_paths),
+            )
+        except FileNotFoundError:
+            skipped_paths.append(chapter["path"])  # 이 회차 파일이 이미 없다: 기억해 두고 다음 회차로
+    return None
 
 
 _cover_precompute_lock = asyncio.Lock()

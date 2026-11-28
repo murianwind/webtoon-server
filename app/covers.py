@@ -25,7 +25,9 @@ IMAGE_MEDIA_TYPES = {
 }
 
 # series_id -> (source_mtime, jpeg_bytes, media_type)
-_cache: dict[str, tuple[float, bytes, str]] = {}
+# 항목: (원본 수정시각, 이미지 바이트, 미디어 타입, 건너뛴 회차 파일 경로들). 마지막 값은 1화 등이 없어서 다른 회차로
+# 대신 만든 표지일 때만 채운다(정상 표지는 빈 튜플) - 그 파일이 다시 생기면 대체 표지를 버리고 원래 것으로 만들기 위해서다.
+_cache: dict[str, tuple[float, bytes, str, tuple[str, ...]]] = {}
 
 
 def cover_version(series: dict) -> str:
@@ -58,7 +60,20 @@ def get_cached_cover(series_id: str, source_mtime: float) -> tuple[bytes, str] |
     return None
 
 
-def generate_and_cache_cover_from_zip(series_id: str, source_mtime: float, zip_path: str, image_name: str) -> tuple[bytes, str] | None:
+def cached_cover_skipped_paths(series_id: str) -> tuple[str, ...]:
+    """캐시된 표지가 대체 표지(1화 등이 없어 다른 회차로 만든 것)면 그때 건너뛴 회차 파일 경로들, 정상 표지면 빈 튜플."""
+    cached = _cache.get(series_id)
+    return cached[3] if cached else ()
+
+
+def drop_cached_cover(series_id: str) -> None:
+    _cache.pop(series_id, None)
+
+
+def generate_and_cache_cover_from_zip(
+    series_id: str, source_mtime: float, zip_path: str, image_name: str, skipped_paths: tuple[str, ...] = ()
+) -> tuple[bytes, str] | None:
+    """skipped_paths: 표지 후보였지만 파일이 없어서 건너뛴 앞쪽 회차 경로들(없으면 빈 튜플 = 정상 표지)."""
     with zipfile.ZipFile(zip_path) as zf:
         raw = zf.read(image_name)
     ext = os.path.splitext(image_name)[1].lower()
@@ -66,7 +81,7 @@ def generate_and_cache_cover_from_zip(series_id: str, source_mtime: float, zip_p
     if result is None:
         return None  # 원본을 읽다가 손상/일부만 읽힌 것으로 보여 캐시하지 않음(다음 시도에서 재시도)
     data, media_type = result
-    _cache[series_id] = (source_mtime, data, media_type)
+    _cache[series_id] = (source_mtime, data, media_type, skipped_paths)
     return data, media_type
 
 
@@ -79,7 +94,7 @@ def generate_and_cache_cover_from_file(series_id: str, source_mtime: float, file
     if result is None:
         return None
     data, media_type = result
-    _cache[series_id] = (source_mtime, data, media_type)
+    _cache[series_id] = (source_mtime, data, media_type, ())
     return data, media_type
 
 
