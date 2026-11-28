@@ -79,3 +79,73 @@ def test_cover_is_not_found_when_no_chapter_file_can_be_opened(client, library):
 
     """THEN 서버 오류(500)가 아니라 404(표지 없음)다"""
     assert r.status_code == 404
+
+
+# ---- 대체 표지는 건너뛴 회차가 다시 생기면 원래 표지로 바로잡힌다 ----
+
+def _restore(folder, number, red):
+    make_chapter_zip(str(folder / f"{number:04d}.zip"), page_count=2, start_color=red)
+
+
+def test_fallback_cover_is_replaced_once_the_missing_first_chapter_comes_back(client, library):
+    """GIVEN 1화가 없어 2화로 대신 만든 표지가 서버에 캐시된 상태(재스캔 전)"""
+    series_id, folder = _series(client, library)
+    os.remove(str(folder / "0001.zip"))
+    assert _cover_red(client.get(f"/api/series/{series_id}/cover")) > 150
+
+    """WHEN 1화 파일이 다시 생기고(수정 시각이 같아 서버 목록의 표지 기준값은 그대로) 표지를 다시 요청하면"""
+    _restore(folder, 1, 0)
+    r = client.get(f"/api/series/{series_id}/cover")
+
+    """THEN 캐시된 2화 표지를 계속 내보내지 않고 원래 1화 표지로 바로잡힌다"""
+    assert r.status_code == 200
+    assert _cover_red(r) < 60
+
+
+def test_fallback_cover_is_replaced_when_a_closer_chapter_comes_back(client, library):
+    """GIVEN 1,2화가 없어 3화로 대신 만든 표지가 캐시된 상태"""
+    series_id, folder = _series(client, library)
+    os.remove(str(folder / "0001.zip"))
+    os.remove(str(folder / "0002.zip"))
+    assert 60 < _cover_red(client.get(f"/api/series/{series_id}/cover")) < 150
+
+    """WHEN 2화만 다시 생기면"""
+    _restore(folder, 2, 200)
+    r = client.get(f"/api/series/{series_id}/cover")
+
+    """THEN 3화가 아니라 더 앞선 2화 표지로 바로잡힌다"""
+    assert _cover_red(r) > 150
+
+
+def test_fallback_cover_is_reused_while_nothing_has_come_back(client, library, monkeypatch):
+    """GIVEN 2화로 대신 만든 표지가 캐시된 상태에서 1화는 계속 없을 때"""
+    series_id, folder = _series(client, library)
+    os.remove(str(folder / "0001.zip"))
+    client.get(f"/api/series/{series_id}/cover")
+    calls = []
+    real = covers.generate_and_cache_cover_from_zip
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(covers, "generate_and_cache_cover_from_zip", counting)
+
+    """WHEN 표지를 다시 요청하면"""
+    r = client.get(f"/api/series/{series_id}/cover")
+
+    """THEN 매번 다시 만들지 않고 캐시된 것을 쓴다"""
+    assert r.status_code == 200 and calls == []
+
+
+def test_normal_cached_cover_is_served_without_touching_the_files(client, library):
+    """GIVEN 정상(1화) 표지가 캐시된 뒤 1화 파일이 옮겨진 상태"""
+    series_id, folder = _series(client, library)
+    assert _cover_red(client.get(f"/api/series/{series_id}/cover")) < 60
+    os.remove(str(folder / "0001.zip"))
+
+    """WHEN 표지를 다시 요청하면"""
+    r = client.get(f"/api/series/{series_id}/cover")
+
+    """THEN 예전처럼 파일을 확인하지 않고 캐시된 1화 표지를 그대로 쓴다(대체 표지만 재확인 대상)"""
+    assert r.status_code == 200 and _cover_red(r) < 60
