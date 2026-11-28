@@ -17,7 +17,7 @@
 <meta name="apple-mobile-web-app-title" content="웹툰">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="tab-swipe-page">
 <div id="openLoadingOverlay" class="open-loading-overlay" style="display:none">
   <div class="open-loading-spinner"></div>
 </div>
@@ -1261,10 +1261,6 @@ rescanBtn.addEventListener("click", async () => {
   let pulling = false;
   let refreshing = false;
 
-  function anyOverlayOpen() {
-    return document.querySelectorAll(".sidebar-overlay.open").length > 0;
-  }
-
   function atTop() {
     return (document.scrollingElement || document.documentElement).scrollTop <= 0;
   }
@@ -1272,7 +1268,7 @@ rescanBtn.addEventListener("click", async () => {
   document.addEventListener(
     "touchstart",
     (e) => {
-      if (refreshing || anyOverlayOpen() || !atTop() || e.touches.length !== 1) {
+      if (refreshing || isAnyOverlayOpen() || !atTop() || e.touches.length !== 1) {
         startY = null;
         return;
       }
@@ -1333,6 +1329,82 @@ rescanBtn.addEventListener("click", async () => {
     indicator.style.height = `${PULL_THRESHOLD}px`;
     location.reload(); // 말 그대로 페이지 새로고침(재스캔 아님)
   });
+})();
+
+// ---------------------------------------------------------------------
+// 좌우 스와이프로 탭 이동
+//   관리자 화면: 정주행 중 <-> 나중에 읽기 / 공유 프로필 화면: 내 웹툰 <-> 둘러보기
+// ---------------------------------------------------------------------
+
+const SWIPE_MIN_DX = 60; // 이 이상 가로로 움직여야 스와이프로 본다
+const SWIPE_MAX_DY = 40; // 세로로 이 이상 움직이면 스크롤/당겨서 새로고침(70px 이상)으로 본다
+const SWIPE_DIRECTION_RATIO = 1.5; // 가로 이동이 세로 이동의 이 배수 이상이어야 한다
+const SWIPE_EDGE_PX = 20; // 화면 양쪽 가장자리에서 시작한 건 시스템 뒤로가기 제스처 자리라 무시
+
+function isAnyOverlayOpen() {
+  return document.querySelectorAll(".sidebar-overlay.open").length > 0;
+}
+
+// 손가락 이동량으로 탭 이동 방향을 판정한다: +1 = 다음 탭(왼쪽으로 밀기), -1 = 이전 탭, 0 = 스와이프 아님
+function classifySwipe(dx, dy, startX, viewportWidth) {
+  if (startX < SWIPE_EDGE_PX || startX > viewportWidth - SWIPE_EDGE_PX) return 0;
+  if (Math.abs(dx) < SWIPE_MIN_DX || Math.abs(dy) > SWIPE_MAX_DY) return 0;
+  if (Math.abs(dx) < Math.abs(dy) * SWIPE_DIRECTION_RATIO) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
+// 지금 화면에서 스와이프로 옮길 수 있는 탭 구성. 옮기면 안 되는 상태면 null.
+function swipeTabController() {
+  if (IS_PROFILE_VIEW) {
+    const showingBrowse = document.getElementById("profileTabBrowse").classList.contains("active");
+    return { order: ["mine", "browse"], current: showingBrowse ? "browse" : "mine", go: (name) => showProfileTab(name) };
+  }
+  if (selectedIds.size > 0) return null; // 다중 선택 중엔 탭을 옮기면 선택이 사라져 버린다
+  return { order: [LIST_READING, LIST_LATER], current: activeList, go: setActiveList };
+}
+
+function stepTab(step) {
+  const controller = swipeTabController();
+  if (!controller) return;
+  const next = controller.order[controller.order.indexOf(controller.current) + step];
+  if (next !== undefined) controller.go(next); // 양 끝에서는 undefined라 아무 일도 없다
+}
+
+(function setupTabSwipe() {
+  let start = null;
+
+  document.addEventListener(
+    "touchstart",
+    (e) => {
+      const blocked =
+        e.touches.length !== 1 ||
+        isAnyOverlayOpen() ||
+        cardMenuSeries !== null ||
+        e.target.closest("#filterTabs, input, textarea, select"); // 가로 스크롤되는 칩 줄/입력창 위의 제스처는 그쪽 몫
+      start = blocked ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    },
+    { passive: true }
+  );
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches.length > 1) start = null; // 두 손가락(확대 등)이 되면 취소
+    },
+    { passive: true }
+  );
+  document.addEventListener(
+    "touchend",
+    (e) => {
+      if (!start) return;
+      const touch = e.changedTouches[0];
+      const direction = classifySwipe(touch.clientX - start.x, touch.clientY - start.y, start.x, window.innerWidth);
+      start = null;
+      // 누르고 있는 사이에 길게 누르기 메뉴가 열렸을 수 있으니, 시작할 때만이 아니라 손을 뗄 때도 다시 확인한다
+      if (direction && !isAnyOverlayOpen() && cardMenuSeries === null) stepTab(direction);
+    },
+    { passive: true }
+  );
+  document.addEventListener("touchcancel", () => { start = null; }, { passive: true });
 })();
 
 // ---------------------------------------------------------------------
