@@ -114,3 +114,67 @@ def test_jumping_to_an_existing_chapter_still_works(reader_site, page: Page):
     page.wait_for_function(f"() => currentChapterId === '{chapters[2]['id']}'")
     expect(page.locator(f'#pages img[data-chapter="{chapters[2]["id"]}"]').first).to_be_visible()
     assert page.locator("#toast.show").count() == 0
+
+
+def test_file_vanishing_right_after_the_availability_check_keeps_the_reading_screen(reader_site, page: Page):
+    """GIVEN 가용성 확인은 "있음"이라고 답했는데 실제로는 1화 파일이 이미 없는 상황(확인 직후 옮겨진 경우나, 확인 요청이 실패해 있는 것으로 처리된 경우)"""
+    chapters, url, remove = reader_site
+    remove(0)
+    page.route(
+        "**/api/chapters/*/availability",
+        lambda route: route.fulfill(status=200, content_type="application/json", body='{"available": true}'),
+    )
+    saves = []
+    page.on("request", lambda r: saves.append(r.url) if r.method == "PUT" and "/progress" in r.url else None)
+    page.goto(url(2))
+    _wait_images(page)
+    image_count = page.locator("#pages img").count()
+
+    """WHEN 사이드바에서 1화를 고르면"""
+    page.locator("#sidebarToggle").click()
+    page.locator(f'.sidebar-row[data-chapter-id="{chapters[0]["id"]}"]').click()
+
+    """THEN 화면이 비지 않고 안내가 뜨며"""
+    expect(page.locator("#toast.show")).to_have_text(MESSAGE)
+    assert page.locator("#pages img").count() == image_count
+    assert page.evaluate("currentChapterId") == chapters[2]["id"]
+
+    """AND 이동 중 표시가 남지 않고, 없는 회차가 읽던 위치로 저장되지도 않는다"""
+    assert page.locator("#positioningOverlay").evaluate("el => getComputedStyle(el).display") == "none"
+    page.wait_for_timeout(1600)
+    assert saves == []
+
+
+def test_only_the_last_selected_chapter_is_opened_when_responses_arrive_out_of_order(reader_site, page: Page):
+    """GIVEN 마지막 회차(3화)를 읽는 중에 1화를 누르고, 그 응답이 아직 오지 않은 채 2화도 누른 상황(1화 응답이 늦음)
+    (마지막 회차에서 시작해야 리더가 다음 회차를 자동으로 이어 붙이는 동작이 이 시나리오에 끼어들지 않는다)"""
+    chapters, url, remove = reader_site
+    first, second = chapters[0]["id"], chapters[1]["id"]
+    held = []
+
+    def hold_first(route):
+        target = route.request.url
+        if target.endswith(f"/api/chapters/{first}/availability") or target.endswith(f"/api/chapters/{first}/pages"):
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/chapters/*/*", hold_first)
+    page.goto(url(2))
+    _wait_images(page)
+    page.locator("#sidebarToggle").click()
+    page.locator(f'.sidebar-row[data-chapter-id="{first}"]').click()
+    page.wait_for_timeout(300)
+    page.locator(f'.sidebar-row[data-chapter-id="{second}"]').click()
+    page.wait_for_function(f"() => currentChapterId === '{second}'")
+    expect(page.locator(f'#pages img[data-chapter="{second}"]').first).to_be_visible()
+
+    """WHEN 늦게 오던 1화 응답이 뒤늦게 도착해도"""
+    for route in held:
+        route.continue_()
+    page.wait_for_timeout(1000)
+
+    """THEN 마지막으로 고른 2화가 그대로이고, 1화가 덮어쓰지 않는다"""
+    assert page.evaluate("currentChapterId") == second
+    assert f"chapter={second}" in page.url
+    assert page.locator(f'#pages img[data-chapter="{first}"]').count() == 0
