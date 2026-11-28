@@ -141,10 +141,14 @@ def test_one_lane_failing_does_not_block_the_other(library, monkeypatch):
         async def impl(lane, platforms):
             if lane == "slow":
                 raise RuntimeError("마운트 끊김")
+            await asyncio.sleep(0.05)  # 로컬 레인이 네트워크 레인의 오류보다 늦게 끝나는 경우(느린 CI 러너)를 항상 재현한다
             done.append(lane)
         monkeypatch.setattr(services, "_scan_platforms_impl", impl)
         with pytest.raises(RuntimeError):
             await services.scan_all_platforms_incrementally()
+        # 오류는 네트워크 레인이 실패하는 즉시 올라오고 로컬 레인은 그와 별개로 계속 도므로(scan_platforms 참고),
+        # 로컬 레인이 끝나길 기다린 뒤에 확인한다(안 기다리면 어느 쪽이 먼저 끝나느냐에 따라 결과가 달라진다)
+        await asyncio.wait_for(asyncio.shield(services._lane_tasks["fast"]), timeout=5)
         assert done == ["fast"] and not services.is_scan_running()
         assert services.start_background_scan("slow") is True; await asyncio.sleep(0.01)
         assert not services.is_scan_running("slow")
