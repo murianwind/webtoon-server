@@ -9,6 +9,7 @@ zip 내부 이미지(페이지 수/개별 페이지 서빙) + 회차 겹침(리�
 
 import asyncio
 import logging
+import os
 import weakref
 
 from fastapi import APIRouter, HTTPException, Request
@@ -33,6 +34,17 @@ def _overlap_limiter() -> asyncio.Semaphore:
     return limiter
 
 
+# 목록/리더 화면이 파일이 없는 회차를 눌렀을 때 그대로 보여주는 안내 문구. 두 화면이 각자 문구를 들고 있으면
+# 어긋나기 쉬워서 서버가 한 곳에서 내려준다. "새로고침"은 목록 화면의 새로고침(재스캔) 버튼을 가리킨다.
+CHAPTER_FILE_MISSING_MESSAGE = "현재 위치에 파일이 없습니다. 새로고침으로 업데이트하세요."
+
+
+def _chapter_file_missing() -> HTTPException:
+    """카탈로그에는 있는데 파일이 이미 없는 회차(아카이빙 등으로 옮겨졌고 재스캔 전). 500이 아니라 404 + 사유로
+    답해서, 리더가 읽던 화면을 지우지 않고 "파일이 없다"고 알릴 수 있게 한다. 시간대 제한(403)과 같은 detail.reason 방식."""
+    return HTTPException(404, detail={"reason": "chapter_file_missing", "message": CHAPTER_FILE_MISSING_MESSAGE})
+
+
 def _resolve_and_authorize(chapter_id: str, profile: dict | None):
     """이 회차가 속한 시리즈를 찾고, 프로필 접근권한 + 접속 가능 시간대까지 확인한다.
     문제 있으면 예외를 던진다."""
@@ -46,12 +58,27 @@ def _resolve_and_authorize(chapter_id: str, profile: dict | None):
     return zip_path, series, index
 
 
+@router.get("/api/chapters/{chapter_id}/availability")
+async def chapter_availability(chapter_id: str, request: Request):
+    """이 회차의 파일이 지금 디스크에 있는지. 목록/리더 사이드바가 회차를 누르기 전에 물어본다 - zip을 열지 않고
+    파일 존재만 확인하므로(네트워크 드라이브면 전용 스레드풀) 페이지 목록 요청보다 가볍다."""
+    profile = access_control.get_profile(request)
+    zip_path, series, _ = _resolve_and_authorize(chapter_id, profile)
+    platform = series["platform"] if series else ""
+    if await services.run_platform_io(platform, os.path.isfile, zip_path):
+        return {"available": True}
+    return {"available": False, "message": CHAPTER_FILE_MISSING_MESSAGE}
+
+
 @router.get("/api/chapters/{chapter_id}/pages")
 async def chapter_pages(chapter_id: str, request: Request):
     profile = access_control.get_profile(request)
     zip_path, series, index = _resolve_and_authorize(chapter_id, profile)
     platform = series["platform"] if series else ""
-    names = await services.run_platform_io(platform, scan.list_zip_image_names, zip_path)
+    try:
+        names = await services.run_platform_io(platform, scan.list_zip_image_names, zip_path)
+    except FileNotFoundError:
+        raise _chapter_file_missing()
     # 지금 회차를 여는 김에 다음 회차 zip도 서버가 먼저 읽어 둔다(응답을 기다리게 하지 않는 백그라운드 작업)
     warmup.schedule_next_chapter_warmup(series, index)
     return {"page_count": len(names)}
@@ -100,7 +127,10 @@ async def chapter_page(chapter_id: str, page_index: int, request: Request):
     # 제일 커서, 반드시 격리된 전용 스레드풀(run_platform_io)로 보내 로컬 회차 열람에는
     # 절대 영향이 없게 한다.
     platform = series["platform"] if series else ""
-    result = await services.run_platform_io(platform, services.read_chapter_page_bytes, zip_path, page_index)
+    try:
+        result = await services.run_platform_io(platform, services.read_chapter_page_bytes, zip_path, page_index)
+    except FileNotFoundError:
+        raise _chapter_file_missing()
     if result is None:
         raise HTTPException(404, "page not found")
     data, media_type = result

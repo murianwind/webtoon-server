@@ -1694,10 +1694,28 @@ function renderChapterRowStatus(row, ch) {
   `;
 }
 
+// 이 회차의 파일이 지금 있는지 서버에 묻는다. 확인 자체가 실패하면(네트워크 오류 등) 막지 않고 있는 것으로 본다 -
+// 일시적인 오류 때문에 멀쩡한 회차의 읽음 표시까지 못 바꾸게 되면 안 되기 때문이다.
+async function chapterAvailability(chapterId) {
+  try {
+    const res = await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/availability`);
+    if (res.ok) return await res.json();
+  } catch (e) {
+    // 아래에서 있는 것으로 처리
+  }
+  return { available: true };
+}
+
 async function toggleChapterReadState(series, ch) {
   if (chapterSidebarList.dataset.busy === "1") return; // 응답 오기 전 중복 클릭 방지
   chapterSidebarList.dataset.busy = "1";
   try {
+    // 파일이 옮겨졌는데 서버 목록은 재스캔 전인 회차(아카이빙 등)는 읽음 표시를 바꾸지 않고 안내만 한다
+    const availability = await chapterAvailability(ch.id);
+    if (!availability.available) {
+      showToast(availability.message);
+      return;
+    }
     // 리더에서 자연스럽게 스크롤해서 읽어나가는 것과 똑같이 "이 회차까지(포함) 이전
     // 전부"를 읽음/안읽음으로 처리한다(그 회차 하나만 콕 집어 바꾸는 게 아니라) -
     // 이미 읽은 회차를 다시 누르면 그 회차부터 이후 전부가 안읽음으로 되돌아간다.

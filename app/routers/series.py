@@ -169,11 +169,22 @@ async def continue_reading(series_id: str, request: Request):
     if prog:
         idx = next((i for i, ch in enumerate(series["chapters"]) if ch["id"] == prog["chapter_id"]), None)
         if idx is not None:
+            has_next = idx + 1 < len(series["chapters"])
+            finished = prog["page_index"] >= db.PAGE_FINISHED_SENTINEL
+            if finished and has_next:
+                # 끝까지 읽은 회차는 다음 회차로 넘어가면 되니 그 파일을 열 필요가 없다. 이 회차가 읽은 회차로
+                # 아카이빙 등으로 옮겨졌는데 재스캔 전이라 파일이 없어도 시리즈가 열린다.
+                return {"chapter_id": series["chapters"][idx + 1]["id"], "page_index": 0}
             # zip을 열어 페이지 수를 세는 건 네트워크 드라이브(원드라이브 등)에서 캐시가
             # 안 되어 있으면 느릴 수 있는 블로킹 작업이다. run_platform_io로 넘겨서,
             # 이 플랫폼이 네트워크 드라이브면 격리된 전용 스레드풀로 보내(로컬 작업까지
             # 덩달아 느려지지 않게), 그게 아니면 평소처럼 기본 스레드풀로 보낸다.
-            page_count = len(await services.run_platform_io(series["platform"], scan.list_zip_image_names, series["chapters"][idx]["path"]))
+            try:
+                page_count = len(await services.run_platform_io(series["platform"], scan.list_zip_image_names, series["chapters"][idx]["path"]))
+            except OSError:
+                # 파일이 옮겨졌거나 지워졌는데 재스캔 전이라 카탈로그가 아직 모르는 경우. 500으로 두면 시리즈를
+                # 눌러도 아무 일도 안 일어나므로, 그 회차를 그대로 가리켜서 리더가 "파일이 없다"고 알리게 한다.
+                return {"chapter_id": prog["chapter_id"], "page_index": 0 if finished else prog["page_index"]}
             # 저장된 page_index가 실제 페이지 수 이상이면 "이 회차는 다 읽음" 신호 ->
             # 다음 화가 있으면 그쪽으로, 없으면(마지막 화) 마지막 페이지로 보정
             if prog["page_index"] >= page_count and idx + 1 < len(series["chapters"]):

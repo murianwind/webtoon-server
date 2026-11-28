@@ -55,6 +55,7 @@
 
 <div id="pages" class="pages"></div>
 <div id="positioningOverlay" class="positioning-overlay" style="display:none">이어보던 위치로 이동 중…</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <aside id="sidebar" class="sidebar">
   <div class="sidebar-header">
@@ -155,6 +156,39 @@ const zoomValueLabelEl = document.getElementById("zoomValueLabel");
 
 function showError() {
   pagesEl.innerHTML = `<div class="empty-state">회차를 불러올 수 없습니다.</div>`;
+}
+
+let toastTimer = null;
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+}
+
+// 파일이 없는 회차를 열 곳이 없을 때(주소로 직접 연 경우) 화면 안에 안내를 보여준다
+function showMissingFileMessage(message) {
+  revealPages();
+  pagesEl.innerHTML = `<div class="empty-state"></div>`;
+  pagesEl.firstChild.textContent = message; // 서버가 내려준 문구라도 HTML로 해석되지 않게 텍스트로만 넣는다
+}
+
+// 사이드바 이동 전에 이 회차를 실제로 불러올 수 있는지 먼저 확인한다. 별도의 "파일 있음" 확인이 아니라 appendChapter가
+// 쓰는 것과 같은 /pages 응답을 쓰므로, 확인과 사용 사이에 파일이 사라지는 틈이 없고 같은 요청을 두 번 하지도 않는다.
+// 결과: { pageCount } 불러올 수 있음 / { missingMessage } 파일이 없음 / null 그 밖의 실패(호출한 쪽이 기존 방식대로 처리)
+async function probeChapterPages(chapterId) {
+  try {
+    const res = await fetch(`/api/chapters/${encodeURIComponent(chapterId)}/pages`);
+    if (res.ok) return { pageCount: (await res.json()).page_count || 0 };
+    const errorBody = await res.json().catch(() => ({}));
+    if (res.status === 404 && errorBody.detail && errorBody.detail.reason === "chapter_file_missing") {
+      return { missingMessage: errorBody.detail.message };
+    }
+  } catch (e) {
+    // 아래에서 null
+  }
+  return null;
 }
 
 function showTimeRestrictedMessage(windows) {
@@ -924,21 +958,26 @@ async function revealSkippedPages(chapter, skipCount, wrapEl) {
   wrapEl.replaceWith(frag);
 }
 
-async function appendChapter(chapter, { scrollToPage = null, skipPages = 0 } = {}) {
+async function appendChapter(chapter, { scrollToPage = null, skipPages = 0, knownPageCount = null } = {}) {
   loadMoreObserver.disconnect();
 
-  const res = await fetch(`/api/chapters/${encodeURIComponent(chapter.id)}/pages`);
-  if (!res.ok) {
-    const errorBody = await res.json().catch(() => ({}));
-    if (res.status === 403 && errorBody.detail && errorBody.detail.reason === "outside_allowed_reading_time") {
-      showTimeRestrictedMessage(errorBody.detail.windows);
+  let pageCount = knownPageCount; // 호출한 쪽이 이미 /pages로 확인했으면(probeChapterPages) 같은 요청을 다시 하지 않는다
+  if (pageCount === null) {
+    const res = await fetch(`/api/chapters/${encodeURIComponent(chapter.id)}/pages`);
+    if (!res.ok) {
+      const errorBody = await res.json().catch(() => ({}));
+      if (res.status === 403 && errorBody.detail && errorBody.detail.reason === "outside_allowed_reading_time") {
+        showTimeRestrictedMessage(errorBody.detail.windows);
+        return;
+      }
+      if (res.status === 404 && errorBody.detail && errorBody.detail.reason === "chapter_file_missing") {
+        return { missingMessage: errorBody.detail.message }; // 읽던 화면을 지울지 말지는 호출한 쪽이 정한다
+      }
+      showError();
       return;
     }
-    showError();
-    return;
+    pageCount = (await res.json()).page_count || 0;
   }
-  const data = await res.json();
-  const pageCount = data.page_count || 0;
   const startPage = Math.min(skipPages, Math.max(pageCount - 1, 0));
 
   if (startPage > 0) {
@@ -1023,7 +1062,8 @@ async function loadNextChapter() {
     } catch (e) {
       // 겹침 조회 실패해도 그냥 처음부터 보여주면 됨
     }
-    await appendChapter(next, { skipPages });
+    const result = await appendChapter(next, { skipPages });
+    if (result && result.missingMessage) showToast(result.missingMessage);
   } finally {
     isLoadingNext = false;
   }
@@ -1101,7 +1141,24 @@ function updateUrlState(chapterId, page) {
   history.replaceState(null, "", `${location.pathname}?${p.toString()}`);
 }
 
+let jumpSerial = 0; // 사이드바에서 회차를 고를 때마다 올라가는 번호: 늦게 도착한 옛 선택의 응답을 가려내는 데 쓴다
+
 async function jumpToChapter(ch) {
+  const thisJump = ++jumpSerial;
+
+  // 아직 화면에 안 붙은 회차는 먼저 불러올 수 있는지 확인해서, 파일이 없으면(아카이빙 등으로 옮겨졌고 서버 목록은
+  // 재스캔 전) 읽던 화면/위치/저장된 진행률을 건드리기 전에 안내만 하고 멈춘다. 이미 붙어 있는 회차는 확인할 필요가 없다.
+  let knownPageCount = null;
+  if (!loadedChapters.some((c) => c.id === ch.id)) {
+    const probe = await probeChapterPages(ch.id);
+    if (thisJump !== jumpSerial) return; // 응답을 기다리는 사이 다른 회차를 골랐다: 마지막으로 고른 것만 이어간다
+    if (probe && probe.missingMessage) {
+      showToast(probe.missingMessage);
+      return;
+    }
+    if (probe) knownPageCount = probe.pageCount;
+  }
+
   // 새로고침(페이지 이동) 없이 그 회차로 이동. 이전 회차는 읽음, 이 회차는 읽는 중,
   // 이후 회차는 안읽음으로 사이드바에 즉시 반영되고, 서버에도 같은 방식으로 저장됨.
   currentChapterId = ch.id;
@@ -1128,7 +1185,7 @@ async function jumpToChapter(ch) {
   isLoadingNext = false;
 
   beginPositioning();
-  await appendChapter(ch, { scrollToPage: 0 });
+  await appendChapter(ch, { scrollToPage: 0, knownPageCount });
 }
 
 function openSidebar() {
@@ -1227,7 +1284,8 @@ async function load() {
 
   if (initialPage > 0) beginPositioning();
 
-  await appendChapter(startChapter, { scrollToPage: initialPage });
+  const result = await appendChapter(startChapter, { scrollToPage: initialPage });
+  if (result && result.missingMessage) showMissingFileMessage(result.missingMessage);
 }
 
 load();
