@@ -23,6 +23,14 @@ html, body {
   overscroll-behavior-y: none;
 }
 
+/* 목록 화면(index.html): 좌우 스와이프를 탭 이동에 쓰므로, 브라우저의 "스와이프로 뒤로/앞으로
+   가기"(오버스크롤 히스토리 이동)가 같은 제스처를 먼저 가져가 다른 페이지로 나가버리지 않게 한다.
+   리더는 이 클래스가 없어서 영향이 없다. */
+html:has(body.tab-swipe-page),
+body.tab-swipe-page {
+  overscroll-behavior-x: none;
+}
+
 a {
   color: inherit;
   text-decoration: none;
