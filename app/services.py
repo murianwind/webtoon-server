@@ -467,18 +467,22 @@ async def ensure_cover_cached(series: dict) -> tuple[bytes, str] | None:
             platform, covers.generate_and_cache_cover_from_file, series_id, source_mtime, cover_path
         )
 
-    if not series["chapters"]:
-        return None
-    first_chapter = series["chapters"][0]
-    names = await run_platform_io(platform, scan.list_zip_image_names, first_chapter["path"])
-    if not names:
-        return None
-
-    return await run_platform_io(
-        platform,
-        covers.generate_and_cache_cover_from_zip,
-        series_id, source_mtime, first_chapter["path"], names[0],
-    )
+    # 표지 파일이 없으면 1화 첫 페이지를 쓴다. 1화가 읽은 회차라 아카이빙 등으로 옮겨졌는데 서버 목록은 재스캔
+    # 전이면 그 파일이 없으므로(표지 캐시는 서버를 재시작하면 비어 있다), 열 수 있는 첫 회차로 대신한다. 열 수
+    # 있는 회차가 하나도 없으면 표지가 없는 것으로 본다(None). 재스캔이 돌면 cover_mtime이 바뀌어 새로 만들어진다.
+    for chapter in series["chapters"]:
+        try:
+            names = await run_platform_io(platform, scan.list_zip_image_names, chapter["path"])
+            if not names:
+                return None
+            return await run_platform_io(
+                platform,
+                covers.generate_and_cache_cover_from_zip,
+                series_id, source_mtime, chapter["path"], names[0],
+            )
+        except FileNotFoundError:
+            continue  # 이 회차 파일이 이미 없다: 다음 회차로
+    return None
 
 
 _cover_precompute_lock = asyncio.Lock()
