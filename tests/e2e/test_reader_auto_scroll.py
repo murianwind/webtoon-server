@@ -280,7 +280,7 @@ def test_unsupported_wake_lock_is_skipped_silently(reader_site, page: Page):
     """THEN 안내창/오류 없이 평소처럼 스크롤된다"""
     page.wait_for_function("() => window.scrollY > 150")
     assert errors == []
-    assert page.locator(".toast:visible, [role=alert]:visible").count() == 0
+    assert page.locator(".toast.show, [role=alert]:visible").count() == 0  # 토스트 요소는 늘 있고 투명할 뿐이라 표시 중인 것(.show)만 센다
 
 
 def test_auto_scroll_pauses_when_the_page_goes_to_the_background(reader_site, page: Page):
