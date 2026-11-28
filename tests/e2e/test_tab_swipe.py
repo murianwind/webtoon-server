@@ -159,6 +159,24 @@ def test_no_tab_switch_while_selecting_multiple_series(webtoon_site, page: Page)
     assert _active_list(page) == "reading"
 
 
+def test_no_tab_switch_when_the_card_menu_opens_during_the_drag(webtoon_site, page: Page):
+    """GIVEN 카드를 가만히 길게 눌러서(500ms) 메뉴가 이미 열린 상태에서(터치는 아직 떼지 않음)"""
+    _open_admin(page, webtoon_site)
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 300, "y": 500}]})
+    page.wait_for_timeout(700)
+    expect(page.locator("#cardMenu")).to_be_visible()
+
+    """WHEN 손가락을 뗴지 않고 가로로 길게 끌었다 떼면"""
+    for i in range(1, 9):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": 300 - 25 * i, "y": 500}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    cdp.detach()
+
+    """THEN 메뉴가 열려 있는 동안에는 뒤의 목록 탭이 바뀌지 않는다"""
+    assert _active_list(page) == "reading"
+
+
 def test_no_tab_switch_while_a_panel_is_open(webtoon_site, page: Page):
     """GIVEN 설정 패널이 열려 있을 때"""
     _open_admin(page, webtoon_site)

@@ -1399,7 +1399,8 @@ function stepTab(step) {
       const touch = e.changedTouches[0];
       const direction = classifySwipe(touch.clientX - start.x, touch.clientY - start.y, start.x, window.innerWidth);
       start = null;
-      if (direction) stepTab(direction);
+      // 누르고 있는 사이에 길게 누르기 메뉴가 열렸을 수 있으니, 시작할 때만이 아니라 손을 뗄 때도 다시 확인한다
+      if (direction && !isAnyOverlayOpen() && cardMenuSeries === null) stepTab(direction);
     },
     { passive: true }
   );
