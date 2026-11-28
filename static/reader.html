@@ -405,13 +405,15 @@ function updateAutoScrollButton() {
 // 켜져 있는 동안 화면이 꺼지지 않게 한다(손을 안 대니 기기가 잠자기에 들어가 버린다).
 // Wake Lock API는 HTTPS(보안 컨텍스트)에서만 있어서, 없거나 거절돼도 안내 없이 그냥 넘어간다.
 let wakeLockSentinel = null;
+let autoScrollRun = 0; // 자동 스크롤을 켤 때마다 올라가는 번호: 늦게 도착한 옛 Wake Lock 요청을 가려내는 데 쓴다
 
-async function acquireWakeLock() {
+async function acquireWakeLock(run) {
   if (!("wakeLock" in navigator) || !navigator.wakeLock || wakeLockSentinel) return;
   try {
     const sentinel = await navigator.wakeLock.request("screen");
-    if (!autoScrollActive) {
-      // 요청이 끝나기 전에 이미 멈췄다면 바로 놓는다
+    // 요청하는 사이에 멈췄거나, 멈췄다가 다시 켜져서 이 요청은 이미 지난 실행의 것이면(새 실행은 자기 요청을
+    // 따로 보냈다) 이 잠금은 필요 없다. 이미 다른 잠금을 들고 있을 때 덮어써서 하나를 잃어버리는 것도 막는다.
+    if (!autoScrollActive || run !== autoScrollRun || wakeLockSentinel) {
       sentinel.release().catch(() => {});
       return;
     }
@@ -435,13 +437,20 @@ function isAtDocumentEnd() {
   return window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
 }
 
+// 끝 카드는 마지막 회차의 이미지가 로드되기 전에 먼저 붙는다. 그 전의 임시 문서 끝에서 멈추면 뒤늦게 높이가
+// 정해진 나머지 페이지를 건너뛰게 되므로, 모든 이미지가 로드를 마쳐(실패 포함) 높이가 정해진 뒤에만 끝으로 본다.
+function allPageImagesSettled() {
+  return Array.from(pagesEl.querySelectorAll("img")).every((img) => img.complete);
+}
+
 function startAutoScroll() {
   if (autoScrollActive) return;
   stopContinuousScroll(); // 방향키 연속 스크롤과 동시에 돌면 속도가 겹쳐 엉킬 수 있어 우선 멈춤
   autoScrollActive = true;
   autoScrollRemainder = 0;
+  autoScrollRun += 1;
   updateAutoScrollButton();
-  acquireWakeLock();
+  acquireWakeLock(autoScrollRun);
   let lastTime = performance.now();
 
   const step = (now) => {
@@ -455,8 +464,8 @@ function startAutoScroll() {
     autoScrollRemainder = result.remainder;
     if (result.pixels !== 0) window.scrollBy(0, result.pixels);
     // 마지막 회차의 끝(끝 카드가 붙은 뒤)에 닿으면 더 갈 곳이 없으니 멈춘다. 다음 회차를 불러오는
-    // 중이라 잠깐 문서 끝에 닿은 경우는 끝 카드가 아직 없으므로 멈추지 않고 기다린다.
-    if (isAtDocumentEnd() && pagesEl.querySelector(".next-chapter")) {
+    // 중이라 잠깐 문서 끝에 닿은 경우(끝 카드가 아직 없음)나 이미지가 아직 로드 중인 경우는 멈추지 않고 기다린다.
+    if (isAtDocumentEnd() && pagesEl.querySelector(".next-chapter") && allPageImagesSettled()) {
       stopAutoScroll();
       return;
     }

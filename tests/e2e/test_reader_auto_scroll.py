@@ -157,6 +157,48 @@ def test_auto_scroll_stops_by_itself_at_the_end_of_the_last_chapter(reader_site,
     expect(page.locator("#autoScrollToggle")).to_have_attribute("aria-pressed", "false")
 
 
+def test_auto_scroll_waits_for_the_last_chapter_images_before_stopping(reader_site, page: Page):
+    """GIVEN 마지막 회차의 마지막 이미지가 아직 로드되지 않아(끝 카드는 이미 붙음) 문서 끝이 임시인 상태"""
+    url = reader_site(1)
+    chapter_id = url.split("chapter=")[1].split("&")[0]
+    held = []
+
+    def hold_last_page(route):
+        if route.request.url.endswith(f"/api/chapters/{chapter_id}/pages/4"):
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/chapters/*/pages/*", hold_last_page)
+    page.goto(url)
+    page.wait_for_function("() => document.querySelectorAll('#pages img').length === 5 && !!document.querySelector('.next-chapter')")
+    page.wait_for_function("() => document.documentElement.scrollHeight > window.innerHeight * 1.5")
+    page.evaluate("scrollSpeed = 3")
+    height_before = page.evaluate("document.documentElement.scrollHeight")
+
+    try:
+        """WHEN 자동 스크롤이 임시 문서 끝에 닿아도"""
+        page.locator("#autoScrollToggle").click()
+        page.wait_for_function(
+            "() => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2", timeout=15000
+        )
+        page.wait_for_timeout(600)
+
+        """THEN 멈추지 않고 이미지가 로드되길 기다린다"""
+        expect(page.locator("#autoScrollToggle")).to_have_attribute("aria-pressed", "true")
+    finally:
+        for route in held:
+            route.continue_()
+
+    """WHEN 이미지가 로드되어 문서가 늘어나면"""
+    page.wait_for_function("() => [...document.querySelectorAll('#pages img')].every((i) => i.complete)")
+    assert page.evaluate("document.documentElement.scrollHeight") > height_before
+
+    """THEN 남은 페이지까지 내려간 진짜 끝에서 멈춘다"""
+    expect(page.locator("#autoScrollToggle")).to_have_attribute("aria-pressed", "false", timeout=15000)
+    assert page.evaluate("window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2")
+
+
 # ---- 화면 꺼짐 방지(Wake Lock) ----
 
 WAKE_LOCK_STUB = """
@@ -187,6 +229,41 @@ def test_wake_lock_is_held_only_while_auto_scrolling(reader_site, page: Page):
 
     """THEN 놓아준다"""
     page.wait_for_function("() => window.__wl.released === 1")
+
+
+DEFERRED_WAKE_LOCK_STUB = """
+window.__wl = { requested: 0, released: 0, resolvers: [] };
+Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: {
+  request: () => new Promise((resolve) => {
+    window.__wl.requested++;
+    window.__wl.resolvers.push(() => resolve({ release: async () => { window.__wl.released++; }, addEventListener() {} }));
+  })
+}});
+"""
+
+
+@pytest.mark.parametrize("resolve_order", [[0, 1], [1, 0]], ids=["old-request-first", "new-request-first"])
+def test_wake_locks_from_a_quick_stop_and_restart_are_all_released(reader_site, page: Page, resolve_order):
+    """GIVEN Wake Lock 요청이 아직 끝나지 않은 채로 자동 스크롤을 멈췄다가 바로 다시 켠 상황(요청 2개가 대기 중)"""
+    page.add_init_script(DEFERRED_WAKE_LOCK_STUB)
+    _open_reader(page, reader_site(0))
+    button = page.locator("#autoScrollToggle")
+    button.click()
+    button.dispatch_event("click")
+    button.dispatch_event("click")
+    page.wait_for_function("() => window.__wl.requested === 2")
+
+    """WHEN 두 요청이 어떤 순서로 늦게 도착하든"""
+    for index in resolve_order:
+        page.evaluate("(i) => window.__wl.resolvers[i]()", index)
+        page.wait_for_timeout(50)
+
+    """AND 자동 스크롤을 멈추면"""
+    button.dispatch_event("click")
+    page.wait_for_timeout(100)
+
+    """THEN 받은 잠금이 하나도 남지 않고 전부 놓인다(새 잠금을 옛 잠금이 덮어써서 새는 일이 없다)"""
+    assert page.evaluate("window.__wl.released") == 2
 
 
 def test_unsupported_wake_lock_is_skipped_silently(reader_site, page: Page):
