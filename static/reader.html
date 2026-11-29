@@ -565,6 +565,88 @@ for (const type of ["touchend", "touchcancel"]) {
   );
 }
 
+// 더블탭으로 자동 스크롤 켜기(켜기 전용). 끄기는 위의 "자동 스크롤 중 아무 터치"가 맡는다 - 그래서 멈추려고 한
+// 터치는 더블탭에 넣지 않는다(안 그러면 멈춘 직후 두 번째 탭이 바로 다시 켠다).
+const DOUBLE_TAP_MAX_MS = 300; // 두 탭 사이 간격
+const DOUBLE_TAP_MAX_DISTANCE = 30; // 두 탭 사이 거리(px)
+const TAP_MAX_MOVEMENT = 10; // 이보다 움직인 터치는 탭이 아니라 스크롤/끌기
+const TAP_MAX_DURATION_MS = 500; // 이보다 오래 누른 터치는 탭이 아니라 길게 누르기
+const TAP_IGNORED_TARGETS = "a, button, input, #topbar, #zoomBar, #sidebar, #sidebarOverlay"; // 자기 동작이 있는 곳
+
+// previous/current: { time(ms), x, y }. 앞선 탭이 없으면 false.
+function isDoubleTap(previous, current) {
+  if (!previous) return false;
+  const distance = Math.hypot(current.x - previous.x, current.y - previous.y);
+  return current.time - previous.time <= DOUBLE_TAP_MAX_MS && distance <= DOUBLE_TAP_MAX_DISTANCE;
+}
+
+(function setupDoubleTapToStart() {
+  let touch = null; // 지금 누르고 있는 터치
+  let lastTap = null; // 직전에 끝난 탭
+
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 1 || event.target.closest(TAP_IGNORED_TARGETS)) {
+        touch = null;
+        lastTap = null;
+        return;
+      }
+      const point = event.touches[0];
+      touch = {
+        x: point.clientX,
+        y: point.clientY,
+        startedAt: event.timeStamp,
+        moved: false,
+        // 이 터치가 자동 스크롤을 멈추게 했는가(멈춤 처리가 먼저 돌았으면 suppressChromeToggle이 이미 켜져 있다)
+        stoppedAutoScroll: autoScrollActive || suppressChromeToggle,
+        // 첫 탭의 click이 상단바를 토글하기 전의 상태: 더블탭이면 이 상태로 되돌린다
+        hiddenBefore: topbar.classList.contains("hidden"),
+      };
+    },
+    { passive: true, capture: true }
+  );
+
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!touch) return;
+      const point = event.touches[0];
+      if (Math.hypot(point.clientX - touch.x, point.clientY - touch.y) > TAP_MAX_MOVEMENT) touch.moved = true;
+    },
+    { passive: true, capture: true }
+  );
+
+  document.addEventListener("touchcancel", () => { touch = null; lastTap = null; }, { passive: true, capture: true });
+
+  document.addEventListener(
+    "touchend",
+    (event) => {
+      const finished = touch;
+      touch = null;
+      if (!finished) return;
+      const duration = event.timeStamp - finished.startedAt;
+      if (finished.stoppedAutoScroll || finished.moved || duration > TAP_MAX_DURATION_MS) {
+        lastTap = null;
+        return;
+      }
+      const tap = { time: event.timeStamp, x: finished.x, y: finished.y, hiddenBefore: finished.hiddenBefore };
+      if (!isDoubleTap(lastTap, tap)) {
+        lastTap = tap;
+        return;
+      }
+      const firstTap = lastTap;
+      lastTap = null;
+      // 첫 탭의 click이 이미 바꿔 둔 상단바를 원래대로 돌리고, 이 두 번째 탭의 click은 토글하지 않게 한다
+      setChromeHidden(firstTap.hiddenBefore);
+      suppressChromeToggle = true;
+      setTimeout(() => { suppressChromeToggle = false; }, 400);
+      startAutoScroll();
+    },
+    { passive: true, capture: true }
+  );
+})();
+
 // 화면 한 칸(뷰포트 높이의 90%)만큼 이전/다음으로 건너뛴다. 10%를 겹치게 남겨두는 이유는
 // 전자책/PDF 리더에서 흔히 쓰는 관례와 같다 - 겹치는 부분이 없으면 경계에 걸친 말풍선/컷을
 // 놓치기 쉽고, 반대로 너무 많이 겹치면 한 번에 넘어가는 양이 적어 답답해진다. 웹툰도 세로로
