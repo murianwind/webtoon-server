@@ -689,6 +689,9 @@ a {
 
 .reader-body {
   background: #000;
+  /* 더블탭으로 자동 스크롤을 켜는데(reader.html), 브라우저(특히 iOS 사파리)의 더블탭 확대가 같은 제스처를 먼저
+     가져가거나 탭을 지연시키지 않게 한다. 스크롤과 핀치 확대는 그대로 된다. */
+  touch-action: manipulation;
 }
 
 .reader-topbar {
