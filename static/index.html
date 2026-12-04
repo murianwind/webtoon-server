@@ -549,6 +549,7 @@ function render() {
     const isLater = useLists && listOf(s) === LIST_LATER;
     const card = document.createElement("div");
     card.className = "card" + (isSelected ? " selected" : "") + (isLater ? " later" : "");
+    card.dataset.seriesId = s.id; // 리더에서 돌아올 때 스크롤 위치를 맞출 기준 카드를 찾는 데 쓴다
     card.innerHTML = `
       <div class="cover-wrap">
         <span class="platform-tag">${s.platform}</span>
@@ -611,6 +612,81 @@ function hideOpenLoading() {
   if (hint) hint.remove();
 }
 
+// ---------------------------------------------------------------------
+// 리더에서 돌아올 때 목록 스크롤 위치 복원
+//   카드를 눌러 리더로 갈 때 스크롤 위치와 카드 배치를 저장해 두고, 목록이 다시 그려진 뒤 그 위치로 맞춘다.
+//   열었던 웹툰은 읽는 사이 다 읽어서 필터에서 사라지거나 정렬 때문에 다른 자리로 옮겨 갈 수 있으므로, 그 웹툰이 아니라
+//   "저장 당시 화면 맨 위에 가장 가까웠던 카드 중 지금도 목록에 있는 것"을 기준으로 삼는다.
+// ---------------------------------------------------------------------
+
+const LIST_SCROLL_KEY = `webtoon:index:scroll:${PROFILE_TOKEN || "admin"}`; // 탭 단위 저장소라 관리자/프로필이 섞이지 않는다
+const LIST_SCROLL_VERSION = 1;
+const LIST_SCROLL_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+let pendingListScroll = null; // 복원을 마칠 때까지 들고 있는 저장 기록
+
+// saved: { scrollY, openedId, cards: [{ id, top(문서 기준) }] }, presentIds: 지금 목록에 있는 시리즈 ID의 Set.
+// 반환: { id, viewportOffset(저장 당시 그 카드가 화면 맨 위에서 떨어져 있던 거리) } 또는 기준이 없으면 null.
+function pickScrollAnchor(saved, presentIds) {
+  let best = null;
+  for (const card of saved.cards) {
+    if (card.id === saved.openedId || !presentIds.has(card.id)) continue;
+    const distance = Math.abs(card.top - saved.scrollY);
+    if (best === null || distance < best.distance) best = { id: card.id, top: card.top, distance };
+  }
+  return best && { id: best.id, viewportOffset: best.top - saved.scrollY };
+}
+
+function saveListScroll(openedId) {
+  try {
+    const cards = [...document.querySelectorAll("#grid .card[data-series-id]")].map((card) => ({
+      id: card.dataset.seriesId,
+      top: card.getBoundingClientRect().top + window.scrollY,
+    }));
+    sessionStorage.setItem(LIST_SCROLL_KEY, JSON.stringify({
+      v: LIST_SCROLL_VERSION, savedAt: Date.now(), list: activeList, openedId, scrollY: window.scrollY, cards,
+    }));
+  } catch (e) {
+    // 저장소를 못 쓰는 환경이면 이 기능만 포기한다(예전처럼 맨 위에서 시작)
+  }
+}
+
+// 저장된 기록을 꺼내면서 지운다(한 번만 쓴다). 보는 탭이 다르거나 너무 오래됐거나 형식이 다르면 null.
+function takeSavedListScroll() {
+  try {
+    const raw = sessionStorage.getItem(LIST_SCROLL_KEY);
+    sessionStorage.removeItem(LIST_SCROLL_KEY);
+    const saved = JSON.parse(raw || "null");
+    if (!saved || saved.v !== LIST_SCROLL_VERSION || !Array.isArray(saved.cards)) return null;
+    if (saved.list !== activeList || Date.now() - saved.savedAt > LIST_SCROLL_MAX_AGE_MS) return null;
+    return saved;
+  } catch (e) {
+    return null;
+  }
+}
+
+function applyListScroll(saved) {
+  const grid = document.getElementById("grid");
+  if (grid.style.display === "none") return; // 둘러보기 탭 등으로 목록이 숨겨져 있으면 맞출 곳이 없다
+  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const anchor = pickScrollAnchor(saved, new Set(visibleSeriesIds));
+  const card = anchor && grid.querySelector(`.card[data-series-id="${CSS.escape(anchor.id)}"]`);
+  const top = card ? card.getBoundingClientRect().top + window.scrollY - anchor.viewportOffset : Math.min(saved.scrollY, maxY);
+  window.scrollTo({ top: Math.max(0, top), left: 0, behavior: "instant" });
+}
+
+// 목록을 처음 그리기 전에 부른다. 사용자가 직접 스크롤을 시작하면 더는 건드리지 않는다.
+function startListScrollRestore() {
+  pendingListScroll = takeSavedListScroll();
+  if (!pendingListScroll) return;
+  const cancel = () => { pendingListScroll = null; };
+  for (const type of ["wheel", "touchstart", "keydown"]) window.addEventListener(type, cancel, { once: true, passive: true });
+}
+
+// 목록이 그려질 때마다 부른다(브라우저에 저장된 직전 목록으로 먼저 그리고 서버의 최신 목록으로 다시 그리므로 두 번 맞춘다)
+function continueListScrollRestore() {
+  if (pendingListScroll) applyListScroll(pendingListScroll);
+}
+
 async function goContinue(seriesId) {
   if (openLoadingActive) return; // 이미 다른 항목이 로딩 중이면 새 클릭은 무시(중복 이동 방지)
   // 클릭하자마자 즉시 로딩 표시부터 띄운다 - 이어보기 위치 조회 자체가 네트워크
@@ -621,6 +697,7 @@ async function goContinue(seriesId) {
     const res = await fetch(`/api/series/${encodeURIComponent(seriesId)}/continue`);
     if (!res.ok) throw new Error("continue lookup failed");
     const data = await res.json();
+    saveListScroll(seriesId); // 리더에서 돌아왔을 때 이 위치로 되돌리기 위해
     location.href = withProfilePrefix(`/reader.html?series=${encodeURIComponent(seriesId)}&chapter=${encodeURIComponent(data.chapter_id)}&page=${data.page_index}`);
   } catch (e) {
     // 이동 실패 시 아무것도 하지 않음 (콘솔에만 남김)
@@ -1081,10 +1158,12 @@ async function initState() {
     initProfilesAdminUI(); // 관리자 화면에서만 - PROFILES_ENABLED 켜져 있으면 섹션을 보여줌
     initListTabs(); // 정주행 중 / 나중에 읽기 탭도 관리자 화면에서만
   }
+  startListScrollRestore(); // 리더에서 돌아온 거라면 보던 위치를 되살릴 준비(없으면 아무것도 안 함)
   if (applyBootCache()) {
     // 새로고침 직후에도 직전 화면 그대로 바로 그린다(서버 값이 오면 아래에서 조용히 갱신)
     renderFilterTabs();
     render();
+    continueListScrollRestore();
   } else {
     document.body.classList.add("state-pending");
     renderFilterTabs();
@@ -1106,6 +1185,8 @@ async function initState() {
     saveBootCache();
   }
   updateStickyOffsets();
+  continueListScrollRestore(); // 서버의 최신 목록(읽은 웹툰이 사라졌을 수 있다)으로 다시 그려졌으니 한 번 더 맞춘다
+  pendingListScroll = null;
   maybeStartScanPolling();
 }
 
@@ -1794,7 +1875,11 @@ chapterSidebarOverlay.addEventListener("click", closeChapterSidebar);
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) {
     hideOpenLoading();
-    load();
+    startListScrollRestore(); // 리더로 갈 때 저장한 위치가 있으면, 최신 목록으로 다시 그린 뒤 그 자리에 맞춘다
+    load().then(() => {
+      continueListScrollRestore();
+      pendingListScroll = null;
+    });
   }
 });
 
