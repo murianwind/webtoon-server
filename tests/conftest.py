@@ -26,7 +26,7 @@ os.environ.setdefault("LIBRARY_ROOT", "/tmp/webtoon_test_unused_library")
 os.environ.setdefault("DB_PATH", "/tmp/webtoon_test_unused_progress.db")
 os.makedirs(os.environ["LIBRARY_ROOT"], exist_ok=True)
 
-from app import catalog, db, scan  # noqa: E402
+from app import catalog, db, scan, services  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -41,6 +41,17 @@ def make_chapter_zip(path: str, page_count: int = 3, width: int = 400, height: i
             buf = io.BytesIO()
             img.save(buf, format="JPEG")
             zf.writestr(f"{i + 1:04d}.jpg", buf.getvalue())
+
+
+@pytest.fixture(autouse=True)
+def fresh_precompute_lock(monkeypatch):
+    """asyncio.Lock은 대기자(경합)가 처음 생긴 이벤트 루프에 묶인다. 운영은 루프가 하나라 문제가 없지만 테스트는
+    asyncio.run마다 새 루프를 쓰므로, 한 테스트에서 묶인 락이 다음 테스트에서 "다른 루프에 묶였다"는 오류를 낸다.
+    그래서 테스트마다 새 락을 쓴다(락 객체는 만들 때 루프에 묶이지 않는다)."""
+    import asyncio
+
+    monkeypatch.setattr(services, "_global_precompute_lock", asyncio.Lock())
+    monkeypatch.setattr(services, "_post_scan_precompute_waiting", False)  # 대기 상태에서 중단된 테스트가 다음 테스트에 남기지 않게
 
 
 @pytest.fixture

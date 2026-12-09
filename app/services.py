@@ -269,10 +269,32 @@ def scan_lane_status() -> dict[str, dict]:
     }
 
 
+_background_tasks: set[asyncio.Task] = set()  # create_task가 돌려준 작업은 참조를 들고 있어야 끝나기 전에 사라지지 않는다
+
+
+def _on_background_done(task: asyncio.Task) -> None:
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:  # 아무도 기다리지 않는 작업이라 안 남기면 "확인되지 않은 예외" 경고로만 묻힌다
+        log.error("백그라운드 작업 중 오류 발생", exc_info=task.exception())
+
+
+def _spawn_background(coro) -> None:
+    task = asyncio.ensure_future(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_on_background_done)
+
+
 def _on_lane_done(lane: str, task: asyncio.Task) -> None:
     _lane_finished_at[lane] = datetime.now(timezone.utc).isoformat()
-    if not task.cancelled() and task.exception() is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
-        log.error(f"'{lane}' 레인 재스캔 중 오류 발생", exc_info=task.exception())
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
+        log.error(f"'{lane}' 레인 재스캔 중 오류 발생", exc_info=error)
+        return  # 오류로 끝난 스캔은 결과가 불완전하니 후처리를 예약하지 않는다
+    # 스캔 뒤 후처리(커버·겹침 사전계산)는 시작한 경로(수동/자동/초기/외부 연동)와 상관없이 여기서 한 번에 예약한다. 예전에는
+    # 경로마다 따로 불러서, 외부 연동(start_background_scan)만 후처리를 건너뛰었다.
+    _spawn_background(_precompute_after_scan())
 
 
 def _start_lane(lane: str) -> asyncio.Task:
@@ -320,25 +342,56 @@ async def _run_precompute(cover_work) -> None:
     똑같아서 세그폴트가 날 수 있다(실제로 이 문제로 배포 환경에서 몇 시간 뒤에
     크래시가 반복됐다).
 
-    그래서 이 함수를 거치는 모든 사전계산(스캔 후 전체, 폴더 재포함 시 개별 커버)이
-    이 모듈 전체에 걸친 단 하나의 락을 공유하게 해서, "지금 뭐든 사전계산이 진행
-    중이면 새로 시작하지 않고 조용히 건너뛴다"로 확실하게 막는다 - 건너뛰어도
-    다음 스캔 때 다시 시도되므로 실질적으로 누락되지 않는다."""
+    그래서 모든 사전계산(스캔 후 전체, 폴더 재포함 시 개별 커버)이 이 모듈 전체에 걸친
+    단 하나의 락(_global_precompute_lock)을 공유한다. 이 함수는 폴더 재포함 같은 개별 작업용이라
+    "지금 뭐든 사전계산이 진행 중이면 새로 시작하지 않고 조용히 건너뛴다" - 건너뛰어도 다음 스캔 때
+    다시 시도되므로 실질적으로 누락되지 않는다. 스캔 후처리(_precompute_after_scan)는 건너뛰지 않고
+    락을 기다린다(그 요청이 사라지면 새 시리즈가 후처리에서 빠지므로)."""
     if _global_precompute_lock.locked():
         return
     async with _global_precompute_lock:
-        if db.get_setting("overlap_precompute_enabled", "true") == "true":
-            await overlap.precompute_overlaps()
-        # 꺼져있어도 리더가 화를 열 때 실시간으로 그 자리에서 계산해서 캐싱하므로
-        # (GET /api/chapters/{id}/overlap) 회차 겹침 건너뛰기 기능 자체는 계속 정상
-        # 동작한다 - 이 설정은 순전히 "미리 계산해서 처음 열 때도 안 기다리게" 하는
-        # 최적화만 끄는 것이다.
-        await cover_work()
+        await _precompute_work(cover_work)
+
+
+async def _precompute_work(cover_work) -> None:
+    """락을 잡은 상태에서 부르는 사전계산 본체: 겹침 계산 다음에 cover_work."""
+    if db.get_setting("overlap_precompute_enabled", "true") == "true":
+        await overlap.precompute_overlaps()
+    # 꺼져있어도 리더가 화를 열 때 실시간으로 그 자리에서 계산해서 캐싱하므로
+    # (GET /api/chapters/{id}/overlap) 회차 겹침 건너뛰기 기능 자체는 계속 정상
+    # 동작한다 - 이 설정은 순전히 "미리 계산해서 처음 열 때도 안 기다리게" 하는
+    # 최적화만 끄는 것이다.
+    await cover_work()
+
+
+_post_scan_precompute_waiting = False
 
 
 async def _precompute_after_scan() -> None:
-    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다."""
-    await _run_precompute(precompute_covers)
+    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다(스캔 후처리).
+
+    레인(로컬/네트워크)마다 끝날 때 한 번씩 요청되는데, 락(_global_precompute_lock)을 다른 사전계산이 잡고 있다고
+    요청을 버리면 그 레인의 새 시리즈가 후처리에서 빠진다. 그래서 개별 커버 작업(_run_precompute)처럼 건너뛰지 않고
+    락이 풀릴 때까지 기다렸다가 돈다. 기다리는 요청이 이미 있으면 새 요청은 그 요청이 나중에 돌면서 함께 처리하므로
+    합친다(여러 번 와도 한 번). 동시에 두 개가 도는 일은 없다.
+
+    알려진 한계: 락을 기다리던 요청이 락을 얻기 전에 취소되면, 그 요청이 대신 처리하기로 한 합쳐진 요청도 함께 사라진다.
+    취소는 서버를 종료하는 중에만 생기고 다음 스캔 때 다시 요청되므로 그대로 둔다(상태는 finally로 정리해서 이후
+    요청은 정상적으로 돈다).
+    """
+    global _post_scan_precompute_waiting
+    if _post_scan_precompute_waiting:
+        return
+    _post_scan_precompute_waiting = True
+    started = False
+    try:
+        async with _global_precompute_lock:
+            started = True
+            _post_scan_precompute_waiting = False  # 지금부터는 이 실행이 못 보는 뒤늦은 요청이 새로 기다릴 수 있다
+            await _precompute_work(precompute_covers)
+    finally:
+        if not started:  # 락을 얻기 전에 취소/실패한 경우에만(얻은 뒤에는 위에서 이미 내렸고, 그 사이 새 대기자를 지우면 안 된다)
+            _post_scan_precompute_waiting = False
 
 
 async def initial_scan() -> None:
@@ -347,7 +400,6 @@ async def initial_scan() -> None:
     try:
         series_map, chapters_map = await scan_all_platforms_incrementally()
         log_scan_result(f"라이브러리 스캔 완료 (경로: {scan.LIBRARY_ROOT})", series_map, chapters_map)
-        asyncio.create_task(_precompute_after_scan())
     except Exception:
         log.exception("초기 스캔 중 오류 발생")
 
@@ -434,7 +486,6 @@ async def auto_rescan_loop() -> None:
             added = len(set(series_map.keys()) - old_ids)
             removed = len(old_ids - set(series_map.keys()))
             log_scan_result("자동 재스캔 완료", series_map, chapters_map, added, removed)
-            asyncio.create_task(_precompute_after_scan())
         except Exception:
             # 한 번 실패해도 다음 주기에 다시 시도 - 서버가 죽으면 안 됨
             log.exception("자동 재스캔 중 오류 발생 - 다음 주기에 재시도")

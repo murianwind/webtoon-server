@@ -94,7 +94,7 @@ def test_next_generation_skips_while_previous_generation_still_running(library):
 
     asyncio.run(run_two_overlapping_generations())
 
-    """THEN 세대2는 락이 걸려있는 걸 보고 조용히 건너뛰어서, 실제 동시 실행 인원은
+    """THEN 세대2는 세대1과 동시에 돌지 않고(버려지지 않고 세대1이 끝난 뒤 한 번 더 돈다), 실제 동시 실행 인원은
     항상 1을 넘지 않는다(겹치는 순간이 전혀 없었다는 뜻)"""
     assert max_concurrent == 1
 

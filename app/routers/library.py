@@ -24,7 +24,6 @@ async def rescan():
     added = len(set(series_map.keys()) - old_ids)
     removed = len(old_ids - set(series_map.keys()))
     services.log_scan_result("수동 재스캔 완료", series_map, chapters_map, added, removed)
-    asyncio.create_task(services._precompute_after_scan())
     return {"series_count": len(series_map)}
 
 
