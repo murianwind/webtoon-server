@@ -156,3 +156,40 @@ def test_slow_name_matching_a_plain_file_is_reported_as_not_found(library, warni
     assert scan.list_platforms_in_scan_order() == []
     messages = _warning_messages(warnings_log)
     assert len(messages) == 1 and "SLOW_PLATFORMS" in messages[0]
+
+
+def test_unreadable_library_root_stat_returns_empty_with_a_warning(library, warnings_log, monkeypatch):
+    # isdir()는 stat 권한 오류를 '폴더 없음'으로 삼킨다. 루트 자체의 권한 문제도 알려야 한다.
+    _deny_stat_for(monkeypatch, library)
+
+    assert scan.list_platforms_in_scan_order() == []
+    messages = _warning_messages(warnings_log)
+    assert len(messages) == 1 and "Permission denied" in messages[0]
+
+
+def test_missing_library_root_stays_silent(library, warnings_log, monkeypatch):
+    monkeypatch.setattr(scan, "LIBRARY_ROOT", str(library / "없는곳"))
+
+    assert scan.list_platforms_in_scan_order() == []
+    assert _warning_messages(warnings_log) == []
+
+
+def test_concurrent_calls_report_the_same_problem_once(library, warnings_log, monkeypatch):
+    import threading
+
+    (library / "원드라이브").mkdir()
+    _deny_stat_for(monkeypatch, library / "원드라이브")
+    barrier = threading.Barrier(8)
+
+    def call():
+        barrier.wait()
+        for _ in range(20):
+            scan.list_platforms_in_scan_order()
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(_warning_messages(warnings_log)) == 1

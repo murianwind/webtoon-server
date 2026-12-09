@@ -246,12 +246,17 @@ _PERMISSION_HINT = "컨테이너 실행 사용자(PUID/PGID)가 이 폴더를 �
 _reported_platform_problems: set[tuple[str, str]] = set()
 
 
+_reported_platform_problems_lock = threading.Lock()
+
+
 def _report_platform_problems(current: dict[tuple[str, str], str]) -> None:
-    _reported_platform_problems.intersection_update(current)
-    for key, message in current.items():
-        if key not in _reported_platform_problems:
-            _reported_platform_problems.add(key)
-            log.warning(message)
+    # 스캔 스레드와 상태 조회가 동시에 불러도 같은 경고가 두 번 나오지 않게 한다.
+    with _reported_platform_problems_lock:
+        _reported_platform_problems.intersection_update(current)
+        for key, message in current.items():
+            if key not in _reported_platform_problems:
+                _reported_platform_problems.add(key)
+                log.warning(message)
 
 
 def list_platforms_in_scan_order() -> list[str]:
@@ -262,11 +267,13 @@ def list_platforms_in_scan_order() -> list[str]:
     SLOW_PLATFORMS(콤마로 구분한 플랫폼 폴더명)로 직접 지정하게 한다. 지정된 플랫폼은
     항상 뒤로 미뤄지고, 나머지는 기존처럼 이름순이다.
     """
-    if not os.path.isdir(LIBRARY_ROOT):
-        return []
     problems: dict[tuple[str, str], str] = {}
     try:
+        if not S_ISDIR(os.stat(LIBRARY_ROOT).st_mode):
+            return []
         names = sorted(os.listdir(LIBRARY_ROOT))
+    except FileNotFoundError:
+        return []  # 라이브러리를 아직 안 붙인 상태는 문제로 보지 않는다
     except OSError as e:
         problems[(LIBRARY_ROOT, type(e).__name__)] = (
             f"라이브러리 폴더({LIBRARY_ROOT})를 읽을 수 없습니다 ({e.strerror}). {_PERMISSION_HINT}"
