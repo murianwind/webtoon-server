@@ -32,7 +32,7 @@ def test_approve_replaces_least_recently_seen_device(library):
 
     """WHEN 3번째 기기(dev-c)의 대기 요청을 승인하면"""
     devices.create_pending_request("p1", "dev-c", "기기C")
-    devices.approve_request("p1", "dev-c")
+    devices.approve_request("p1", devices.list_pending_requests("p1")[0]["device_id"])
 
     """THEN 더 오래 안 쓰인 dev-a가 지워지고, dev-b와 dev-c가 남는다"""
     assert devices.is_device_registered("p1", "dev-a") is False
