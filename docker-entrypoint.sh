@@ -57,6 +57,15 @@ if [ "$uid" = "0" ] || [ "$gid" = "0" ]; then
     run_as_root "PUID=$uid, PGID=$gid 에 0(root)이 지정되어 root 권한으로 실행합니다." "$@"
 fi
 
+# 상대 경로면 폴더가 작업 디렉터리(/app)로 풀려 앱 코드를 chown하게 되므로 거부한다.
+case "$DATA_DIR" in
+    /*) ;;
+    *)
+        log "ERROR: 데이터 폴더가 절대 경로가 아닙니다('$DATA_DIR'). DB_PATH를 /data/progress.db 처럼 절대 경로로 지정하세요."
+        exit 1
+        ;;
+esac
+
 # DB_PATH가 "/x.db"처럼 루트 바로 아래면 폴더가 "/"가 되어 chown -R 이 시스템 전체에 적용된다.
 if [ "$DATA_DIR" = "/" ]; then
     log "ERROR: 소유권을 맞출 폴더가 '/' 입니다. DB_PATH를 /data 같은 전용 폴더 안으로 지정하세요."

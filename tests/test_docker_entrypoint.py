@@ -134,6 +134,19 @@ def test_refuses_to_chown_the_filesystem_root(sandbox):
     assert not any(c.startswith(("chown", "setpriv")) for c in calls)
 
 
+@pytest.mark.parametrize("db_path", ["progress.db", "data/progress.db"])
+def test_refuses_relative_db_path(sandbox, db_path):
+    # 상대 경로면 폴더가 작업 디렉터리(/app, 앱 코드)로 풀려 엉뚱한 곳을 chown하게 된다.
+    result, calls = _run(
+        sandbox, {"PUID": "1000", "PGID": "1000", "DB_PATH": db_path, "DATA_DIR": ""}
+    )
+
+    assert result.returncode != 0
+    assert "DB_PATH" in result.stderr
+    assert "started" not in result.stdout
+    assert not any(c.startswith(("chown", "setpriv")) for c in calls)
+
+
 def test_pgid_alone_is_rejected(sandbox):
     # PUID 없이 PGID만 주면 의도하지 않은 사용자로 실행될 수 있으므로 시작하지 않는다.
     result, calls = _run(sandbox, {"PGID": "1000"})
