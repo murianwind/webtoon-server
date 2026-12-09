@@ -1,0 +1,27 @@
+# 의존성 자동 업데이트 PR. Pillow/opencv처럼 신뢰할 수 없는 이미지를 처리하는 라이브러리의 보안 패치를 놓치지 않도록
+# 매주 확인한다. 옵션 설명: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+# 올라온 PR은 CI(단위 + e2e 테스트)가 통과해야 머지한다. 이미지(Docker)는 PR에서 빌드되지 않으니 베이스 이미지 PR은 직접 확인한다.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      # 테스트 도구는 한 PR로 묶어 PR 수를 줄인다(실행 환경 패키지는 개별 PR로 영향 범위를 분리).
+      dev-tools:
+        patterns:
+          - "pytest*"
+          - "httpx"
+          - "playwright*"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
