@@ -1,4 +1,5 @@
 -r requirements.txt
-pytest==8.3.3
-httpx==0.27.2
+pytest==9.2.0
+httpx==0.29.0
 pytest-playwright==0.10.0  # tests/e2e 브라우저 테스트용
+PyYAML==6.0.4  # tests/test_dependency_policy.py가 .github/dependabot.yml을 읽을 때 사용(uvicorn[standard]의 전이 의존성에 기대지 않으려고 직접 고정)
