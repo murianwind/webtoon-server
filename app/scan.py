@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 import zipfile
 from collections import OrderedDict
 
@@ -27,6 +28,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ARCHIVE_EXTS = {".zip", ".cbz"}
 COVER_FILENAMES = {"cover.jpg", "cover.jpeg", "cover.png", "cover.webp"}
 INFO_FILENAME = "info.xml"
+INFO_MAX_BYTES = 1024 * 1024  # 정상 info.xml은 수 KB. 이보다 크면 읽지 않는다(외부에서 온 파일일 수 있음)
 
 
 def natural_key(name: str):
@@ -475,6 +477,28 @@ def _find_series_cover(series_path: str) -> str | None:
     return None
 
 
+def _reject_doctype(*_args) -> None:
+    raise ValueError("DOCTYPE/ENTITY 선언은 허용하지 않습니다")
+
+
+def _parse_xml_safely(path: str) -> ET.Element:
+    """외부에서 온 XML을 방어적으로 파싱한다: 크기 상한을 넘으면 읽지 않고, DOCTYPE/ENTITY 선언이 있으면 거부한다
+    (엔티티를 겹쳐 확장해 메모리를 부풀리는 입력 방지). ComicInfo 표준 파일에는 DOCTYPE이 필요 없다.
+    바이트를 검색하지 않고 expat 핸들러로 막아서 UTF-16 같은 인코딩에도 똑같이 동작한다. 선언 단계에서 바로 예외가
+    나므로 엔티티는 확장되기 전에 거부된다. (C로 구현된 ElementTree 파서는 핸들러를 걸 수 없어서 먼저 expat으로
+    선언만 검사하고, 통과한 경우에만 ElementTree로 트리를 만든다. 크기가 상한 이하라 두 번 읽어도 비용이 작다.)"""
+    with open(path, "rb") as f:
+        data = f.read(INFO_MAX_BYTES + 1)  # 파일 크기 조회에 의존하지 않고 실제로 읽은 만큼으로 판단
+    if len(data) > INFO_MAX_BYTES:
+        raise ValueError(f"파일이 너무 큽니다(상한 {INFO_MAX_BYTES}바이트)")
+
+    guard = expat.ParserCreate()
+    guard.StartDoctypeDeclHandler = _reject_doctype
+    guard.EntityDeclHandler = _reject_doctype
+    guard.Parse(data, True)
+    return ET.fromstring(data)
+
+
 def _parse_series_info(series_path: str) -> dict | None:
     """
     시리즈 폴더의 info.xml(ComicInfo 표준 포맷)을 읽어 표시에 쓸만한 필드만 뽑아 반환.
@@ -486,7 +510,7 @@ def _parse_series_info(series_path: str) -> dict | None:
     if not os.path.isfile(info_path):
         return None
     try:
-        root = ET.parse(info_path).getroot()
+        root = _parse_xml_safely(info_path)
     except Exception as e:
         log.warning(f"info.xml 파싱 실패, 무시하고 진행: {info_path} ({e})")
         return None
