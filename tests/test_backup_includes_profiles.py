@@ -146,8 +146,8 @@ def test_backup_includes_admin_and_profile_devices(admin_client_with_profile_dat
     client = ctx["client"]
     client.get(f"/p/{ctx['original_token']}/api/series")  # 프로필 기기 1대 자동 등록됨
 
-    """WHEN 백업을 받으면"""
-    backup = client.get("/api/backup").json()
+    """WHEN 세션 포함 옵션으로 백업을 받으면(기본 백업은 관리자 세션을 뺀다 - test_backup_admin_sessions.py)"""
+    backup = client.get("/api/backup", params={"include_sessions": "true"}).json()
 
     """THEN 관리자의 기억된 기기와 프로필의 등록 기기가 둘 다 포함된다"""
     assert len(backup["remembered_devices"]) >= 1
@@ -160,7 +160,7 @@ def test_restore_brings_back_devices_so_no_reapproval_needed(admin_client_with_p
     client = ctx["client"]
     client.get(f"/p/{ctx['original_token']}/api/series")
 
-    backup = client.get("/api/backup").json()
+    backup = client.get("/api/backup", params={"include_sessions": "true"}).json()
     admin_devices_before = len(backup["remembered_devices"])
     profile_devices_before = len(backup["profile_devices"])
     assert admin_devices_before >= 1
