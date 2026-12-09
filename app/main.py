@@ -28,6 +28,7 @@ PROFILES_ENABLED(공유 프로필) 기능: 환경변수가 없거나 "true"가 �
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 import os
 import re
@@ -47,7 +48,86 @@ PROFILES_ENABLED = os.environ.get("PROFILES_ENABLED", "").lower() == "true"
 STATIC_DIR = os.environ.get("STATIC_DIR", "/app/static")  # 미들웨어에서도 device-approval.html을 직접
 # 서빙해야 해서(기기 승인 대기 화면), 파일 맨 아래 정적 마운트보다 위로 옮겨서 정의한다.
 
-app = FastAPI(title="webtoon-server")
+# ---------------------------------------------------------------------------
+# 앱 생명주기: 스키마 초기화 → (켜져있으면) 관리자 비밀번호 발급 → 시작 시 스캔, 자동 재스캔 예약
+# ---------------------------------------------------------------------------
+
+
+def _init_schemas() -> None:
+    """모든 테이블을 스캔/요청 처리보다 먼저 만든다(예전에는 스캔 태스크가 뜬 뒤에 auth 등이 만들어졌다)."""
+    db.init_schema()
+    if PROFILES_ENABLED:
+        from . import (
+            access_requests,
+            auth,
+            profile_devices,
+            profile_progress,
+            profile_settings,
+            profile_time_restrictions,
+            profiles,
+        )
+
+        auth.init_schema()
+        profiles.init_schema()
+        access_requests.init_schema()
+        profile_progress.init_schema()
+        profile_settings.init_schema()
+        profile_time_restrictions.init_schema()
+        profile_devices.init_schema()
+
+
+def _log_rescan_mode() -> None:
+    if services.RESCAN_SCHEDULE and not services.RESCAN_SCHEDULE.lstrip("-").isdigit():
+        schedule = " ; ".join(services._cron_expressions(services.RESCAN_SCHEDULE))  # 줄바꿈으로 쓴 경우도 한 줄로
+        log.info(f"자동 재스캔 활성화 - 크론 일정({schedule})에 따라 실행")
+    else:
+        interval = int(services.RESCAN_SCHEDULE) if services.RESCAN_SCHEDULE else services.RESCAN_INTERVAL_SECONDS
+        log.info(f"자동 재스캔 활성화 - {interval / 60:.0f}분마다 실행")
+
+
+def _issue_admin_password() -> asyncio.Task:
+    """서버가 켜질 때마다 새 비밀번호를 만들어서 로그(+디스코드)에 남긴다. 이미 로그인해서 기억된 기기는 비밀번호가 아니라
+    기기 쿠키로만 통과되므로(auth.ensure_admin_password_exists 설명 참고) 전혀 영향이 없다 - 이 값은 "지금부터 새로
+    로그인하려는 기기"가 써야 하는 값이다. 디스코드 알림 태스크를 돌려준다."""
+    from . import auth, discord_notify
+
+    new_password = auth.ensure_admin_password_exists()
+    log.warning(f"관리자 비밀번호(새로 접속하는 기기용): {new_password}")
+    log.warning("이미 로그인해서 기억된 기기는 이 값과 무관하게 계속 그대로 접속됩니다.")
+    return asyncio.create_task(
+        discord_notify.send(f"🔑 webtoon-server 관리자 비밀번호(새로 접속하는 기기용): `{new_password}`")
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 시작 도중 어느 단계에서 예외가 나도 이미 띄운 태스크가 남지 않도록, 태스크를 만드는 부분까지 전부 try 안에 둔다.
+    background: list[asyncio.Task] = []
+    try:
+        _init_schemas()
+        if PROFILES_ENABLED:
+            background.append(_issue_admin_password())  # 스캔이 돌기 전에 비밀번호까지 준비해 둔다
+
+        # 첫 스캔도 백그라운드로 돌린다 - 네트워크 드라이브(원드라이브 등)가 섞여 있으면 전체 스캔에 시간이 걸릴 수 있는데,
+        # 그걸 여기서 기다리면 컨테이너 시작 자체가 그만큼 느려진다. create_task로 넘기면 서버는 바로 요청을 받기 시작하고,
+        # 플랫폼별로 스캔이 끝나는 대로 목록에 자연스럽게 반영된다.
+        background.append(asyncio.create_task(services.initial_scan()))
+
+        if services.is_rescan_enabled():
+            _log_rescan_mode()
+            background.append(asyncio.create_task(services.auto_rescan_loop()))
+        else:
+            log.info("자동 재스캔 비활성화됨 (RESCAN_INTERVAL_SECONDS <= 0)")
+
+        yield
+    finally:
+        # 종료(또는 시작 실패) 때 우리가 띄운 태스크를 정리한다. 참조를 들고 있어 중간에 사라지지도 않는다.
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+
+
+app = FastAPI(title="webtoon-server", lifespan=lifespan)
 
 # 커버/페이지 이미지는 내용이 거의 안 바뀌니 캐싱이 오히려 유리해서 캐시 금지 대상에서 뺀다.
 _CACHEABLE_IMAGE_PATH = re.compile(r"^/api/series/[^/]+/cover$|^/api/chapters/[^/]+/pages/\d+$")
@@ -200,56 +280,6 @@ async def profile_and_admin_gate(request, call_next):
     if path.startswith("/api/"):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     return RedirectResponse("/login.html")
-
-
-# ---------------------------------------------------------------------------
-# 앱 생명주기: 시작 시 스캔, 자동 재스캔 예약, (켜져있으면) 프로필 기능 초기화
-# ---------------------------------------------------------------------------
-
-
-@app.on_event("startup")
-async def startup_scan():
-    db.init_schema()
-    # 첫 스캔도 백그라운드로 돌린다 - 네트워크 드라이브(원드라이브 등)가 섞여 있으면
-    # 전체 스캔에 시간이 걸릴 수 있는데, 그걸 여기서 기다리면 컨테이너 시작 자체가
-    # 그만큼 느려진다. create_task로 넘기면 서버는 바로 요청을 받기 시작하고,
-    # 플랫폼별로 스캔이 끝나는 대로 목록에 자연스럽게 반영된다.
-    asyncio.create_task(services.initial_scan())
-
-    if services.is_rescan_enabled():
-        if services.RESCAN_SCHEDULE and not services.RESCAN_SCHEDULE.lstrip("-").isdigit():
-            schedule = " ; ".join(services._cron_expressions(services.RESCAN_SCHEDULE))  # 줄바꿈으로 쓴 경우도 한 줄로
-            log.info(f"자동 재스캔 활성화 - 크론 일정({schedule})에 따라 실행")
-        else:
-            interval = (
-                int(services.RESCAN_SCHEDULE) if services.RESCAN_SCHEDULE else services.RESCAN_INTERVAL_SECONDS
-            )
-            log.info(f"자동 재스캔 활성화 - {interval / 60:.0f}분마다 실행")
-        asyncio.create_task(services.auto_rescan_loop())
-    else:
-        log.info("자동 재스캔 비활성화됨 (RESCAN_INTERVAL_SECONDS <= 0)")
-
-    if PROFILES_ENABLED:
-        from . import access_requests, auth, discord_notify, profile_devices, profile_progress, profile_settings, profile_time_restrictions, profiles
-
-        auth.init_schema()
-        profiles.init_schema()
-        access_requests.init_schema()
-        profile_progress.init_schema()
-        profile_settings.init_schema()
-        profile_time_restrictions.init_schema()
-        profile_devices.init_schema()
-
-        # 서버가 켜질 때마다 새 비밀번호를 만들어서 로그(+디스코드)에 남긴다. 이미
-        # 로그인해서 기억된 기기는 비밀번호가 아니라 기기 쿠키로만 통과되므로(위
-        # ensure_admin_password_exists 설명 참고) 전혀 영향이 없다 - 이 값은 "지금부터
-        # 새로 로그인하려는 기기"가 써야 하는 값이다.
-        new_password = auth.ensure_admin_password_exists()
-        log.warning(f"관리자 비밀번호(새로 접속하는 기기용): {new_password}")
-        log.warning("이미 로그인해서 기억된 기기는 이 값과 무관하게 계속 그대로 접속됩니다.")
-        asyncio.create_task(
-            discord_notify.send(f"🔑 webtoon-server 관리자 비밀번호(새로 접속하는 기기용): `{new_password}`")
-        )
 
 
 # ---------------------------------------------------------------------------
