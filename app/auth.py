@@ -189,10 +189,11 @@ def export_remembered_devices() -> list[dict]:
     return [{"device_id": r[0], "label": r[1], "created_at": r[2], "last_seen_at": r[3]} for r in rows]
 
 
-def import_remembered_devices(rows: list) -> int:
+def import_remembered_devices(rows: list, conn=None) -> int:
     """기존 기억된 기기를 전부 지우고 백업 내용으로 교체한다. 반환값은 복원된 건수."""
-    init_schema()
-    with db.db_connection() as conn:
+    if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
+        init_schema()
+    with db.transaction(conn) as conn:
         conn.execute("DELETE FROM remembered_devices")
         count = 0
         for row in rows:
@@ -206,5 +207,4 @@ def import_remembered_devices(rows: list) -> int:
                 (row["device_id"], row["label"], row["created_at"], row["last_seen_at"]),
             )
             count += 1
-        conn.commit()
     return count

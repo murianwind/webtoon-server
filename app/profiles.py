@@ -193,12 +193,13 @@ def export_all() -> dict:
     }
 
 
-def import_all(profile_rows: list, filter_rows: list, allowed_rows: list) -> int:
+def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, conn=None) -> int:
     """기존 프로필 관련 데이터를 전부 지우고 백업 내용으로 교체한다. 프로필 자체를
     통째로 교체해야 토큰(공유 링크)까지 원래 그대로 복원된다 - 그래야 가족들한테
     나눠준 링크가 복원 후에도 그대로 유지된다. 반환값은 복원된 프로필 수."""
-    init_schema()
-    with db.db_connection() as conn:
+    if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
+        init_schema()
+    with db.transaction(conn) as conn:
         conn.execute("DELETE FROM profile_allowed_series")
         conn.execute("DELETE FROM profile_browse_filters")
         conn.execute("DELETE FROM profiles")
@@ -226,5 +227,4 @@ def import_all(profile_rows: list, filter_rows: list, allowed_rows: list) -> int
                 "INSERT INTO profile_allowed_series (profile_id, series_id) VALUES (?, ?)",
                 (row["profile_id"], row["series_id"]),
             )
-        conn.commit()
     return count

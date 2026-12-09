@@ -76,6 +76,18 @@ def init_schema() -> None:
 
 
 @contextmanager
+def transaction(conn=None):
+    """conn이 주어지면 그 연결을 그대로 쓴다(커밋/롤백은 호출한 쪽이 한다 - 여러 모듈의 작업을 하나의 트랜잭션으로
+    묶으려는 복원이 쓴다). 없으면 단발성 연결을 열고, 블록이 예외 없이 끝났을 때만 커밋한다."""
+    if conn is not None:
+        yield conn
+        return
+    with db_connection() as own:
+        yield own
+        own.commit()
+
+
+@contextmanager
 def db_connection():
     """단발성 커넥션을 열고 블록이 끝나면 자동으로 닫는다.
     init_schema()가 이미 테이블을 만들어뒀다고 가정한다."""
@@ -293,14 +305,15 @@ def export_backup_data() -> dict:
     }
 
 
-def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_rows: list | None = None) -> tuple[int, int, int]:
+def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_rows: list | None = None, conn=None) -> tuple[int, int, int]:
     """기존 progress/app_settings/read_chapters를 전부 지우고 주어진 내용으로 교체.
+    conn을 주면 그 연결에서 작업하고 커밋하지 않는다(다른 테이블 복원과 한 트랜잭션으로 묶기 위함).
     반환값은 (저장된 progress 건수, 저장된 settings 건수, 저장된 read_chapters 건수)."""
     read_chapter_rows = read_chapter_rows or []
     progress_count = 0
     settings_count = 0
     read_count = 0
-    with db_connection() as conn:
+    with transaction(conn) as conn:
         conn.execute("DELETE FROM progress")
         conn.execute("DELETE FROM app_settings")
         conn.execute("DELETE FROM read_chapters")
@@ -346,5 +359,4 @@ def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_ro
             )
             read_count += 1
 
-        conn.commit()
     return progress_count, settings_count, read_count

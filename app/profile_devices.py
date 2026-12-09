@@ -219,11 +219,12 @@ def export_all() -> dict:
     }
 
 
-def import_all(device_rows: list, request_rows: list) -> int:
+def import_all(device_rows: list, request_rows: list, conn=None) -> int:
     """기존 기기 등록/대기요청을 전부 지우고 백업 내용으로 교체한다. 반환값은
     복원된 기기 등록 건수."""
-    init_schema()
-    with db.db_connection() as conn:
+    if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
+        init_schema()
+    with db.transaction(conn) as conn:
         conn.execute("DELETE FROM profile_devices")
         conn.execute("DELETE FROM profile_device_requests")
 
@@ -249,5 +250,4 @@ def import_all(device_rows: list, request_rows: list) -> int:
                 """,
                 (row["profile_id"], row["device_id"], row["label"], row["requested_at"]),
             )
-        conn.commit()
     return count
