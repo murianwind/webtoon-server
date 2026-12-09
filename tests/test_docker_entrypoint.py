@@ -1,7 +1,8 @@
-"""docker-entrypoint.sh 동작 검증 (이슈 #17 1단계: 선택형 비특권 실행).
+"""docker-entrypoint.sh 동작 검증 (이슈 #17: 기본 비특권 실행, RUN_AS_ROOT로 root 선택).
 
 시나리오(BDD):
-  - PUID/PGID를 주지 않으면 기존처럼 root로 돌되, 경고 로그를 남긴다.
+  - 아무 설정이 없으면 기본 1000:1000 비특권으로 실행하고, 예전처럼 root로 쓰는 방법을 로그로 알린다.
+  - RUN_AS_ROOT=true를 주면 root로 실행한다(경고 로그).
   - PUID/PGID를 주면 /data 소유권을 맞추고 그 사용자로 권한을 낮춰 실행한다.
   - 이미 맞는 소유권이면 chown을 다시 하지 않는다(재시작마다 큰 디렉터리를 훑지 않도록).
   - 잘못된 값은 서버를 띄우지 않고 실패한다.
@@ -65,13 +66,42 @@ def _run(sandbox, env_extra=None, uid="0", mismatch="mismatch"):
     return result, log.read_text().splitlines()
 
 
-def test_root_without_puid_runs_as_root_and_warns(sandbox):
+def test_root_without_settings_drops_to_default_user_and_explains_how_to_stay_root(sandbox):
+    _, _, data_dir = sandbox
     result, calls = _run(sandbox)
 
     assert result.returncode == 0
     assert "started:arg" in result.stdout
-    assert "root" in result.stderr and "PUID" in result.stderr
+    assert f"chown -R 1000:1000 {data_dir}" in calls
+    assert any("--reuid=1000" in c and "--regid=1000" in c for c in calls if c.startswith("setpriv"))
+    assert "RUN_AS_ROOT" in result.stderr  # 업데이트 후 읽기 오류가 나는 기존 사용자가 되돌리는 방법을 알 수 있다
+    assert "WARNING" not in result.stderr
+
+
+@pytest.mark.parametrize("value", ["true", "1"])
+def test_run_as_root_keeps_root_and_warns(sandbox, value):
+    result, calls = _run(sandbox, {"RUN_AS_ROOT": value})
+
+    assert result.returncode == 0
+    assert "started:arg" in result.stdout
+    assert "WARNING" in result.stderr and "root" in result.stderr
     assert calls == []
+
+
+def test_run_as_root_wins_over_puid(sandbox):
+    result, calls = _run(sandbox, {"RUN_AS_ROOT": "true", "PUID": "1000", "PGID": "1000"})
+
+    assert result.returncode == 0
+    assert "WARNING" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", ""])
+def test_other_run_as_root_values_do_not_enable_root(sandbox, value):
+    result, calls = _run(sandbox, {"RUN_AS_ROOT": value})
+
+    assert result.returncode == 0
+    assert any(c.startswith("setpriv") for c in calls)
 
 
 def test_puid_and_pgid_fix_data_ownership_and_drop_privileges(sandbox):
@@ -147,14 +177,11 @@ def test_refuses_relative_db_path(sandbox, db_path):
     assert not any(c.startswith(("chown", "setpriv")) for c in calls)
 
 
-def test_pgid_alone_is_rejected(sandbox):
-    # PUID 없이 PGID만 주면 의도하지 않은 사용자로 실행될 수 있으므로 시작하지 않는다.
-    result, calls = _run(sandbox, {"PGID": "1000"})
+def test_pgid_alone_keeps_the_default_user_id(sandbox):
+    result, calls = _run(sandbox, {"PGID": "2000"})
 
-    assert result.returncode != 0
-    assert "PUID" in result.stderr
-    assert "started" not in result.stdout
-    assert calls == []
+    assert result.returncode == 0
+    assert any("--reuid=1000" in c and "--regid=2000" in c for c in calls if c.startswith("setpriv"))
 
 
 def test_explicit_zero_warns_about_the_zero_not_about_missing_values(sandbox):
@@ -187,6 +214,7 @@ def test_puid_zero_is_treated_as_root_with_warning(sandbox):
     {"PUID": "1000", "PGID": "x1"},
     {"PUID": "-5"},
     {"PUID": "1000", "PGID": "1 2"},
+    {"PGID": "x"},
 ])
 def test_invalid_ids_abort_without_starting_server(sandbox, env):
     result, calls = _run(sandbox, env)
