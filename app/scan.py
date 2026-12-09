@@ -324,6 +324,14 @@ def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tu
     return series_entry, chapters_map
 
 
+def _is_single_path_component(name: str) -> bool:
+    """폴더 이름 하나인지(구분자도, "."/".."도, 빈 값도 아님). 상위로 올라가거나 하위로 내려가는 값을 걸러낸다."""
+    separators = {"/", "\\", "\0", os.sep}
+    if os.altsep:
+        separators.add(os.altsep)
+    return bool(name) and name not in (".", "..") and not any(sep in name for sep in separators)
+
+
 def _resolve_safe_series_path(platform: str, series_ref: str) -> str | None:
     """
     platform + series_ref를 실제 폴더 경로로 조합하되, 그 결과가 LIBRARY_ROOT/platform
@@ -334,7 +342,16 @@ def _resolve_safe_series_path(platform: str, series_ref: str) -> str | None:
     경로 밖의 파일이 회차 페이지로 그대로 서빙되는 것까지 확인된 취약점이었다.
     os.path.realpath로 "../" 등을 전부 해소한 뒤, platform 폴더의 진짜 경로 안에
     있는지 문자열로 확인해서 벗어난 경우 None을 반환해 걸러낸다.
+
+    platform도 같은 요청 본문에서 오는 값이다. 위 검사는 platform_path를 기준으로 삼으므로 platform에
+    "../outside" 같은 값을 넣으면 기준 자체가 라이브러리 밖으로 옮겨져서 검사가 통과해 버렸다(밖의
+    폴더가 시리즈로 등록되고 그 이미지가 서빙되는 것까지 재현됨). 그래서 platform은 LIBRARY_ROOT 바로
+    아래의 폴더 이름 하나일 때만 받는다. 심볼릭 링크로 만든 플랫폼 폴더는 realpath로 따라가던 예전
+    그대로 동작한다(링크 이름 자체가 한 단계 이름이면 통과).
     """
+    if not _is_single_path_component(platform):
+        log.warning(f"경로 탐색 시도 차단: platform={platform!r}은 라이브러리 바로 아래 폴더 이름이 아님 (series={series_ref!r})")
+        return None
     platform_path = os.path.realpath(os.path.join(LIBRARY_ROOT, platform))
     series_path = os.path.realpath(os.path.join(platform_path, *series_ref.split("/")))
     if series_path != platform_path and not series_path.startswith(platform_path + os.sep):

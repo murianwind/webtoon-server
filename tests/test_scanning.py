@@ -7,6 +7,8 @@ import os
 import threading
 import time
 
+import pytest
+
 from app import scan
 from conftest import make_chapter_zip
 
@@ -415,3 +417,56 @@ def test_refreshing_one_series_drops_its_deleted_chapters_but_keeps_other_series
     after = catalog.get_chapters_map()
     assert len(after) == 2
     assert set(after) < set(before)
+
+
+# ---- platform 값으로 라이브러리 밖 폴더를 기준 경로로 삼는 경로 탐색 ----
+
+@pytest.mark.parametrize(
+    "platform",
+    [
+        "../outside_secret",                 # 라이브러리 밖 폴더를 곧바로 가리킴
+        "naver/../../outside_secret",        # 폴더 하나를 거쳐서 올라감
+        "..",                                # 라이브러리의 부모
+        ".",                                 # 라이브러리 자신(어떤 플랫폼 폴더도 아님)
+        "",                                  # 빈 값
+        "/etc",                              # 절대 경로
+        "naver/sub",                         # 한 단계가 아닌 하위 경로
+        "..\\outside_secret",                # 역슬래시 구분자
+    ],
+)
+def test_platform_that_is_not_a_single_library_folder_is_rejected(client, library, platform):
+    """GIVEN 라이브러리 밖에 zip이 있는 폴더가 있고, 라이브러리 안에도 정상 시리즈가 있을 때"""
+    make_chapter_zip(str(library.parent / "outside_secret" / "무언가" / "001.zip"))
+    make_chapter_zip(str(library / "naver" / "무언가" / "001.zip"))
+
+    """WHEN platform에 라이브러리 폴더 바로 아래의 폴더 하나가 아닌 값을 넣어 그 폴더를 읽으려 하면"""
+    result = scan.scan_single_series(platform, "무언가")
+
+    """THEN 읽지 않는다"""
+    assert result is None
+
+
+def test_platform_traversal_in_include_does_not_register_or_serve_outside_files(client, library):
+    """GIVEN 라이브러리 밖에 zip이 있는 폴더가 있을 때(점검 기록에서 재현된 공격: 인증 없는 기본 설정에서도 가능)"""
+    make_chapter_zip(str(library.parent / "outside_secret" / "비밀시리즈" / "001.zip"))
+
+    """WHEN platform에 "../outside_secret"을 넣어 재포함을 시도하면"""
+    r = client.post("/api/series-folders/include", json={"platform": "../outside_secret", "series": "비밀시리즈"})
+    assert r.status_code == 200  # 엔드포인트는 기존처럼 오류 없이 응답한다
+
+    """THEN 라이브러리 밖 폴더는 시리즈로 등록되지 않아 그 이미지가 서빙되지도 않는다"""
+    assert client.get("/api/series").json() == []
+
+
+def test_a_symlinked_platform_folder_inside_the_library_still_works(client, library, tmp_path):
+    """GIVEN 라이브러리 안의 플랫폼 폴더가 다른 위치를 가리키는 심볼릭 링크일 때(관리자가 직접 만든 구성)"""
+    external = tmp_path / "external_drive"
+    make_chapter_zip(str(external / "무언가" / "001.zip"))
+    os.symlink(str(external), str(library / "linked"))
+
+    """WHEN 그 플랫폼 이름으로 시리즈 폴더를 읽으면"""
+    result = scan.scan_single_series("linked", "무언가")
+
+    """THEN 예전처럼 읽힌다(막는 대상은 platform 값이 한 단계 폴더 이름이 아닌 경우뿐이다)"""
+    assert result is not None
+    assert result[0]["title"] == "무언가"
