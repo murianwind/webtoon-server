@@ -432,6 +432,7 @@ def test_refreshing_one_series_drops_its_deleted_chapters_but_keeps_other_series
         "/etc",                              # 절대 경로
         "naver/sub",                         # 한 단계가 아닌 하위 경로
         "..\\outside_secret",                # 역슬래시 구분자
+        "na\x00ver",                         # NUL 문자(경로 함수가 예외를 내기 전에 걸러져야 한다)
     ],
 )
 def test_platform_that_is_not_a_single_library_folder_is_rejected(client, library, platform):
