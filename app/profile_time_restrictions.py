@@ -80,10 +80,11 @@ def export_all() -> list[dict]:
     return [{"profile_id": r[0], "day_of_week": r[1], "start_minute": r[2], "end_minute": r[3]} for r in rows]
 
 
-def import_all(rows: list) -> int:
+def import_all(rows: list, conn=None) -> int:
     """기존 프로필 시간대 설정을 전부 지우고 백업 내용으로 교체한다. 반환값은 복원된 건수."""
-    init_schema()
-    with db.db_connection() as conn:
+    if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
+        init_schema()
+    with db.transaction(conn) as conn:
         conn.execute("DELETE FROM profile_time_windows")
         count = 0
         for row in rows:
@@ -94,5 +95,4 @@ def import_all(rows: list) -> int:
                 (row["profile_id"], row["day_of_week"], row["start_minute"], row["end_minute"]),
             )
             count += 1
-        conn.commit()
     return count
