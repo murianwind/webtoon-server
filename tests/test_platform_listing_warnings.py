@@ -1,0 +1,88 @@
+"""플랫폼 폴더를 읽을 수 없을 때 조용히 건너뛰지 않고 로그로 알린다 (이슈 #17 후속).
+
+실제 사례: 비특권(PUID/PGID)으로 바꾼 뒤 rclone 볼륨이 root에게만 열려 있어 원드라이브 폴더의
+stat이 "Permission denied"였는데, 서버는 그 폴더를 '폴더가 아님'으로 보고 로그 없이 빼버려서
+원인을 찾기 어려웠다. 이제는 이유와 확인할 것을 경고로 남긴다.
+"""
+
+import logging
+import os
+
+import pytest
+
+from app import scan
+
+
+@pytest.fixture
+def warnings_log(caplog):
+    caplog.set_level(logging.WARNING, logger="webtoon-server")
+    return caplog
+
+
+def _warning_messages(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def _deny_stat_for(monkeypatch, denied_path):
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path) == str(denied_path):
+            raise PermissionError(13, "Permission denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(scan.os, "stat", stat)
+
+
+def test_unreadable_platform_folder_is_skipped_with_a_warning(library, warnings_log, monkeypatch):
+    (library / "네이버").mkdir()
+    (library / "원드라이브").mkdir()
+    _deny_stat_for(monkeypatch, library / "원드라이브")
+
+    platforms = scan.list_platforms_in_scan_order()
+
+    assert platforms == ["네이버"]  # 읽을 수 있는 폴더는 영향받지 않는다
+    messages = _warning_messages(warnings_log)
+    assert len(messages) == 1
+    assert "원드라이브" in messages[0]
+    assert "Permission denied" in messages[0]
+    assert "PUID" in messages[0]  # 무엇을 확인해야 하는지 알려 준다
+
+
+def test_slow_platform_that_does_not_exist_is_reported(library, warnings_log, monkeypatch):
+    (library / "네이버").mkdir()
+    monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
+
+    platforms = scan.list_platforms_in_scan_order()
+
+    assert platforms == ["네이버"]
+    messages = _warning_messages(warnings_log)
+    assert len(messages) == 1
+    assert "SLOW_PLATFORMS" in messages[0] and "원드라이브" in messages[0]
+
+
+def test_unreadable_slow_platform_is_reported_only_once(library, warnings_log, monkeypatch):
+    (library / "원드라이브").mkdir()
+    monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
+    _deny_stat_for(monkeypatch, library / "원드라이브")
+
+    scan.list_platforms_in_scan_order()
+
+    assert len(_warning_messages(warnings_log)) == 1  # "읽을 수 없음"과 "찾지 못함"이 겹쳐 두 번 뜨지 않는다
+
+
+def test_healthy_library_logs_no_warning(library, warnings_log, monkeypatch):
+    (library / "네이버").mkdir()
+    (library / "원드라이브").mkdir()
+    monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
+
+    assert scan.list_platforms_in_scan_order() == ["네이버", "원드라이브"]
+    assert _warning_messages(warnings_log) == []
+
+
+def test_plain_files_in_the_library_root_are_ignored_silently(library, warnings_log):
+    (library / "네이버").mkdir()
+    (library / "readme.txt").write_text("not a platform")
+
+    assert scan.list_platforms_in_scan_order() == ["네이버"]
+    assert _warning_messages(warnings_log) == []

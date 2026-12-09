@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
 from collections import OrderedDict
+from stat import S_ISDIR
 
 from . import db
 
@@ -248,11 +249,27 @@ def list_platforms_in_scan_order() -> list[str]:
     """
     if not os.path.isdir(LIBRARY_ROOT):
         return []
-    platforms = [
-        name for name in sorted(os.listdir(LIBRARY_ROOT))
-        if os.path.isdir(os.path.join(LIBRARY_ROOT, name))
-    ]
+    platforms = []
+    unreadable = set()
+    for name in sorted(os.listdir(LIBRARY_ROOT)):
+        try:
+            is_dir = S_ISDIR(os.stat(os.path.join(LIBRARY_ROOT, name)).st_mode)
+        except OSError as e:
+            # 예전에는 os.path.isdir()가 이 오류를 삼켜서 '폴더가 아님'으로 보고 로그 없이 빠졌다.
+            log.warning(
+                f"'{name}' 폴더를 읽을 수 없어 건너뜁니다 ({e.strerror}). "
+                "컨테이너 실행 사용자(PUID/PGID)가 이 폴더를 읽을 수 있는지, 마운트가 붙어 있는지 확인하세요."
+            )
+            unreadable.add(name)
+            continue
+        if is_dir:
+            platforms.append(name)
     slow = {p.strip() for p in os.environ.get("SLOW_PLATFORMS", "").split(",") if p.strip()}
+    for name in sorted(slow - set(platforms) - unreadable):
+        log.warning(
+            f"SLOW_PLATFORMS에 지정한 '{name}' 폴더를 {LIBRARY_ROOT}에서 찾지 못했습니다. "
+            "이름과 마운트(볼륨 연결)를 확인하세요."
+        )
     fast_platforms = [p for p in platforms if p not in slow]
     slow_platforms = [p for p in platforms if p in slow]
     return fast_platforms + slow_platforms
