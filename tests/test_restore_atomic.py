@@ -6,14 +6,16 @@
 남았다. 복원은 기존 데이터를 지우는 동작이라 되돌릴 방법도 없다.
 
 약속:
-  1) 복원 도중 어느 단계에서 실패해도 기존 데이터는 전부 그대로이고, 응답은 서버 오류(500)가 아니라 400이다.
+  1) 백업 내용 때문에 어느 단계에서 실패해도 기존 데이터는 전부 그대로이고 응답은 400이다. 서버 쪽 원인(DB 오류)은 500.
   2) 항목이 JSON 객체가 아니면 DB를 건드리기 전에 422로 거절한다.
   3) 정상 복원은 예전처럼 전부 교체한다.
 """
 
 import pytest
 
-from app import auth, db, profiles
+import sqlite3
+
+from app import access_requests, auth, db, profiles
 
 
 @pytest.fixture
@@ -100,3 +102,37 @@ def test_a_valid_restore_still_replaces_everything(client, existing_data):
     assert db.get_setting("existing_key") is None
     assert auth.list_remembered_devices() == []
     assert [p["name"] for p in profiles.list_profiles()] == ["복원된 프로필"]
+
+
+def test_a_failure_in_the_last_table_leaves_earlier_tables_unchanged(client, existing_data):
+    """GIVEN 앞쪽 테이블은 모두 정상이고 마지막 단계(요청 내역)에서 기본키가 겹치는 백업"""
+    payload = {
+        "app_settings": [{"key": "restored_key", "value": "v"}],
+        "profiles": [{"id": "p1", "name": "가", "token": "t1", "created_at": "2026-01-01"}],
+        "access_requests": [
+            {"profile_id": "p1", "series_id": "s", "status": "pending", "requested_at": "2026-01-01"},
+            {"profile_id": "p1", "series_id": "s", "status": "pending", "requested_at": "2026-01-02"},
+        ],
+    }
+
+    """WHEN 복원하면"""
+    response = client.post("/api/restore", json=payload)
+
+    """THEN 400이고 앞서 처리된 설정/프로필까지 그대로다"""
+    assert response.status_code == 400
+    _assert_nothing_changed(existing_data)
+
+
+def test_a_server_side_database_error_is_not_reported_as_a_bad_backup(client, existing_data, monkeypatch):
+    """GIVEN 백업은 올바른데 복원 중 DB가 잠기는 등 서버 쪽 오류가 나는 상황"""
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(access_requests, "import_all", locked)
+
+    """WHEN 복원하면"""
+    with pytest.raises(sqlite3.OperationalError):
+        client.post("/api/restore", json={"app_settings": [{"key": "restored_key", "value": "v"}]})
+
+    """THEN 입력 오류(400)로 둔갑하지 않고 서버 오류로 전파되며, 기존 데이터는 그대로다"""
+    _assert_nothing_changed(existing_data)

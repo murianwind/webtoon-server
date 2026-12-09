@@ -6,6 +6,7 @@
 
 import json
 import logging
+import sqlite3
 from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -96,6 +97,10 @@ class RestorePayload(BaseModel):
     profile_device_requests: list[dict] = []
 
 
+# 백업 파일 내용이 잘못됐을 때 import 함수에서 나는 예외들(형식/타입/제약 조건 위반).
+_BAD_BACKUP_ERRORS = (ValueError, TypeError, KeyError, AttributeError, sqlite3.IntegrityError)
+
+
 @router.post("/api/restore")
 async def import_backup(body: RestorePayload):
     # 테이블 생성(DDL)은 트랜잭션 밖에서 먼저 보장한다(연결을 받은 import 함수는 스키마를 다시 만들지 않는다).
@@ -105,31 +110,29 @@ async def import_backup(body: RestorePayload):
 
     # 모든 테이블을 연결 하나, 트랜잭션 하나로 복원한다. 모듈마다 따로 커밋하면 중간에 실패했을 때 앞쪽 테이블만
     # 새 값으로 바뀌고 뒤쪽은 옛 값이 남는데, 복원은 기존 데이터를 지우는 동작이라 되돌릴 방법이 없다.
+    # 커밋 전에 예외가 나면 연결이 닫히면서 SQLite가 변경을 전부 롤백한다(그래서 명시적 rollback은 두지 않는다).
     try:
         with db.db_connection() as conn:
-            try:
-                progress_count, settings_count, read_count = db.import_backup_data(
-                    body.progress, body.app_settings, body.read_chapters, conn=conn
-                )
-                remembered_devices_count = auth.import_remembered_devices(body.remembered_devices, conn=conn)
-                profiles_count = profiles.import_all(
-                    body.profiles, body.profile_browse_filters, body.profile_allowed_series, conn=conn
-                )
-                profile_progress_count = profile_progress.import_all(
-                    body.profile_progress, body.profile_read_chapters, conn=conn
-                )
-                profile_settings_count = profile_settings.import_all(body.profile_settings, conn=conn)
-                profile_time_windows_count = profile_time_restrictions.import_all(body.profile_time_windows, conn=conn)
-                access_requests_count = access_requests.import_all(body.access_requests, conn=conn)
-                profile_devices_count = profile_devices.import_all(
-                    body.profile_devices, body.profile_device_requests, conn=conn
-                )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-    except Exception:
-        log.exception("백업 복원 실패 - 기존 데이터는 바뀌지 않았습니다")
+            progress_count, settings_count, read_count = db.import_backup_data(
+                body.progress, body.app_settings, body.read_chapters, conn=conn
+            )
+            remembered_devices_count = auth.import_remembered_devices(body.remembered_devices, conn=conn)
+            profiles_count = profiles.import_all(
+                body.profiles, body.profile_browse_filters, body.profile_allowed_series, conn=conn
+            )
+            profile_progress_count = profile_progress.import_all(
+                body.profile_progress, body.profile_read_chapters, conn=conn
+            )
+            profile_settings_count = profile_settings.import_all(body.profile_settings, conn=conn)
+            profile_time_windows_count = profile_time_restrictions.import_all(body.profile_time_windows, conn=conn)
+            access_requests_count = access_requests.import_all(body.access_requests, conn=conn)
+            profile_devices_count = profile_devices.import_all(
+                body.profile_devices, body.profile_device_requests, conn=conn
+            )
+            conn.commit()
+    except _BAD_BACKUP_ERRORS:
+        # 입력(백업 파일 내용) 때문에 난 오류만 400으로 바꾼다. DB 잠김/디스크 오류 같은 서버 쪽 원인은 그대로 500.
+        log.exception("백업 복원 실패 - 커밋 전이라 기존 데이터는 바뀌지 않았습니다")
         raise HTTPException(
             400,
             "백업 파일을 복원하지 못했습니다(항목 형식이 올바르지 않거나 제약 조건에 어긋납니다). 기존 데이터는 바뀌지 않았습니다.",
