@@ -269,10 +269,26 @@ def scan_lane_status() -> dict[str, dict]:
     }
 
 
+_background_tasks: set[asyncio.Task] = set()  # create_task가 돌려준 작업은 참조를 들고 있어야 끝나기 전에 사라지지 않는다
+
+
+def _spawn_background(coro) -> None:
+    task = asyncio.ensure_future(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 def _on_lane_done(lane: str, task: asyncio.Task) -> None:
     _lane_finished_at[lane] = datetime.now(timezone.utc).isoformat()
-    if not task.cancelled() and task.exception() is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
-        log.error(f"'{lane}' 레인 재스캔 중 오류 발생", exc_info=task.exception())
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:  # 아무도 결과를 기다리지 않는 백그라운드 스캔의 오류도 흔적을 남긴다(확인하지 않은 예외 경고 방지)
+        log.error(f"'{lane}' 레인 재스캔 중 오류 발생", exc_info=error)
+        return  # 오류로 끝난 스캔은 결과가 불완전하니 후처리를 예약하지 않는다
+    # 스캔 뒤 후처리(커버·겹침 사전계산)는 시작한 경로(수동/자동/초기/외부 연동)와 상관없이 여기서 한 번에 예약한다. 예전에는
+    # 경로마다 따로 불러서, 외부 연동(start_background_scan)만 후처리를 건너뛰었다.
+    _spawn_background(_precompute_after_scan())
 
 
 def _start_lane(lane: str) -> asyncio.Task:
@@ -336,9 +352,25 @@ async def _run_precompute(cover_work) -> None:
         await cover_work()
 
 
+_precompute_rerun_requested = False
+
+
 async def _precompute_after_scan() -> None:
-    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다."""
-    await _run_precompute(precompute_covers)
+    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다.
+
+    레인(로컬/네트워크)마다 끝날 때 한 번씩 요청되므로, 먼저 끝난 레인의 후처리가 돌고 있는 동안 다른 레인이 끝나면
+    그 요청이 조용히 버려져 새 시리즈가 빠질 수 있다. 그래서 이미 돌고 있을 때 온 요청은 버리지 않고, 진행 중인 것이
+    끝난 뒤 한 번 더 돈다(여러 번 와도 한 번으로 모인다). 동시에 두 개가 도는 일은 여전히 없다(_run_precompute의 락).
+    """
+    global _precompute_rerun_requested
+    if _global_precompute_lock.locked():
+        _precompute_rerun_requested = True
+        return
+    while True:
+        _precompute_rerun_requested = False
+        await _run_precompute(precompute_covers)
+        if not _precompute_rerun_requested:
+            return
 
 
 async def initial_scan() -> None:
@@ -347,7 +379,6 @@ async def initial_scan() -> None:
     try:
         series_map, chapters_map = await scan_all_platforms_incrementally()
         log_scan_result(f"라이브러리 스캔 완료 (경로: {scan.LIBRARY_ROOT})", series_map, chapters_map)
-        asyncio.create_task(_precompute_after_scan())
     except Exception:
         log.exception("초기 스캔 중 오류 발생")
 
@@ -434,7 +465,6 @@ async def auto_rescan_loop() -> None:
             added = len(set(series_map.keys()) - old_ids)
             removed = len(old_ids - set(series_map.keys()))
             log_scan_result("자동 재스캔 완료", series_map, chapters_map, added, removed)
-            asyncio.create_task(_precompute_after_scan())
         except Exception:
             # 한 번 실패해도 다음 주기에 다시 시도 - 서버가 죽으면 안 됨
             log.exception("자동 재스캔 중 오류 발생 - 다음 주기에 재시도")
