@@ -272,10 +272,16 @@ def scan_lane_status() -> dict[str, dict]:
 _background_tasks: set[asyncio.Task] = set()  # create_task가 돌려준 작업은 참조를 들고 있어야 끝나기 전에 사라지지 않는다
 
 
+def _on_background_done(task: asyncio.Task) -> None:
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:  # 아무도 기다리지 않는 작업이라 안 남기면 "확인되지 않은 예외" 경고로만 묻힌다
+        log.error("백그라운드 작업 중 오류 발생", exc_info=task.exception())
+
+
 def _spawn_background(coro) -> None:
     task = asyncio.ensure_future(coro)
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    task.add_done_callback(_on_background_done)
 
 
 def _on_lane_done(lane: str, task: asyncio.Task) -> None:
@@ -336,41 +342,52 @@ async def _run_precompute(cover_work) -> None:
     똑같아서 세그폴트가 날 수 있다(실제로 이 문제로 배포 환경에서 몇 시간 뒤에
     크래시가 반복됐다).
 
-    그래서 이 함수를 거치는 모든 사전계산(스캔 후 전체, 폴더 재포함 시 개별 커버)이
-    이 모듈 전체에 걸친 단 하나의 락을 공유하게 해서, "지금 뭐든 사전계산이 진행
-    중이면 새로 시작하지 않고 조용히 건너뛴다"로 확실하게 막는다 - 건너뛰어도
-    다음 스캔 때 다시 시도되므로 실질적으로 누락되지 않는다."""
+    그래서 모든 사전계산(스캔 후 전체, 폴더 재포함 시 개별 커버)이 이 모듈 전체에 걸친
+    단 하나의 락(_global_precompute_lock)을 공유한다. 이 함수는 폴더 재포함 같은 개별 작업용이라
+    "지금 뭐든 사전계산이 진행 중이면 새로 시작하지 않고 조용히 건너뛴다" - 건너뛰어도 다음 스캔 때
+    다시 시도되므로 실질적으로 누락되지 않는다. 스캔 후처리(_precompute_after_scan)는 건너뛰지 않고
+    락을 기다린다(그 요청이 사라지면 새 시리즈가 후처리에서 빠지므로)."""
     if _global_precompute_lock.locked():
         return
     async with _global_precompute_lock:
-        if db.get_setting("overlap_precompute_enabled", "true") == "true":
-            await overlap.precompute_overlaps()
-        # 꺼져있어도 리더가 화를 열 때 실시간으로 그 자리에서 계산해서 캐싱하므로
-        # (GET /api/chapters/{id}/overlap) 회차 겹침 건너뛰기 기능 자체는 계속 정상
-        # 동작한다 - 이 설정은 순전히 "미리 계산해서 처음 열 때도 안 기다리게" 하는
-        # 최적화만 끄는 것이다.
-        await cover_work()
+        await _precompute_work(cover_work)
 
 
-_precompute_rerun_requested = False
+async def _precompute_work(cover_work) -> None:
+    """락을 잡은 상태에서 부르는 사전계산 본체: 겹침 계산 다음에 cover_work."""
+    if db.get_setting("overlap_precompute_enabled", "true") == "true":
+        await overlap.precompute_overlaps()
+    # 꺼져있어도 리더가 화를 열 때 실시간으로 그 자리에서 계산해서 캐싱하므로
+    # (GET /api/chapters/{id}/overlap) 회차 겹침 건너뛰기 기능 자체는 계속 정상
+    # 동작한다 - 이 설정은 순전히 "미리 계산해서 처음 열 때도 안 기다리게" 하는
+    # 최적화만 끄는 것이다.
+    await cover_work()
+
+
+_post_scan_precompute_waiting = False
 
 
 async def _precompute_after_scan() -> None:
-    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다.
+    """겹침 계산(overlap, OpenCV)과 커버 생성(Pillow)을 순서대로 실행한다(스캔 후처리).
 
-    레인(로컬/네트워크)마다 끝날 때 한 번씩 요청되므로, 먼저 끝난 레인의 후처리가 돌고 있는 동안 다른 레인이 끝나면
-    그 요청이 조용히 버려져 새 시리즈가 빠질 수 있다. 그래서 이미 돌고 있을 때 온 요청은 버리지 않고, 진행 중인 것이
-    끝난 뒤 한 번 더 돈다(여러 번 와도 한 번으로 모인다). 동시에 두 개가 도는 일은 여전히 없다(_run_precompute의 락).
+    레인(로컬/네트워크)마다 끝날 때 한 번씩 요청되는데, 락(_global_precompute_lock)을 다른 사전계산이 잡고 있다고
+    요청을 버리면 그 레인의 새 시리즈가 후처리에서 빠진다. 그래서 개별 커버 작업(_run_precompute)처럼 건너뛰지 않고
+    락이 풀릴 때까지 기다렸다가 돈다. 기다리는 요청이 이미 있으면 새 요청은 그 요청이 나중에 돌면서 함께 처리하므로
+    합친다(여러 번 와도 한 번). 동시에 두 개가 도는 일은 없다.
     """
-    global _precompute_rerun_requested
-    if _global_precompute_lock.locked():
-        _precompute_rerun_requested = True
+    global _post_scan_precompute_waiting
+    if _post_scan_precompute_waiting:
         return
-    while True:
-        _precompute_rerun_requested = False
-        await _run_precompute(precompute_covers)
-        if not _precompute_rerun_requested:
-            return
+    _post_scan_precompute_waiting = True
+    started = False
+    try:
+        async with _global_precompute_lock:
+            started = True
+            _post_scan_precompute_waiting = False  # 지금부터는 이 실행이 못 보는 뒤늦은 요청이 새로 기다릴 수 있다
+            await _precompute_work(precompute_covers)
+    finally:
+        if not started:  # 락을 얻기 전에 취소/실패한 경우에만(얻은 뒤에는 위에서 이미 내렸고, 그 사이 새 대기자를 지우면 안 된다)
+            _post_scan_precompute_waiting = False
 
 
 async def initial_scan() -> None:

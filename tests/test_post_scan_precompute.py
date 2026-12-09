@@ -54,7 +54,8 @@ def _wait_until(condition, timeout=8.0):
 
 def _wait_until_idle():
     assert _wait_until(lambda: not services.is_scan_running()), "스캔이 끝나지 않았다"
-    time.sleep(0.2)  # 마지막 레인의 완료 콜백이 후처리를 예약할 시간
+    # 마지막 레인의 완료 콜백이 예약한 후처리까지 끝나길 기다린다(고정 시간 sleep은 느린 CI에서 흔들린다)
+    assert _wait_until(lambda: not services._background_tasks), "후처리 작업이 끝나지 않았다"
 
 
 def test_integration_rescan_schedules_the_post_scan_precompute(precompute_calls, client, library):
@@ -143,3 +144,70 @@ def test_a_request_during_a_running_precompute_is_deferred_not_dropped(library, 
 
     """THEN 버려지지 않고, 진행 중이던 것이 끝난 뒤 한 번 더 돈다(요청이 여러 번이어도 한 번으로 모인다)"""
     assert runs == ["covers", "covers"]
+
+
+def test_a_post_scan_request_waits_for_a_single_cover_precompute_instead_of_being_lost(library, monkeypatch):
+    """GIVEN 폴더 재포함으로 시작된 단일 커버 사전계산이 락을 잡고 있을 때(스캔 후처리가 아니라 다른 종류의 작업)"""
+    runs = []
+
+    async def no_overlap():
+        return None
+
+    async def scan_covers():
+        runs.append("scan-covers")
+
+    monkeypatch.setattr(services.overlap, "precompute_overlaps", no_overlap)
+    monkeypatch.setattr(services, "precompute_covers", scan_covers)
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def one_cover():
+            await gate.wait()
+
+        single = asyncio.create_task(services._run_precompute(one_cover))
+        await asyncio.sleep(0.02)
+        """WHEN 그 사이에 레인이 끝나 스캔 후처리가 요청되면"""
+        post_scan = asyncio.create_task(services._precompute_after_scan())
+        await asyncio.sleep(0.02)
+        assert runs == []  # 단일 커버가 아직 락을 잡고 있다
+        gate.set()
+        await asyncio.gather(single, post_scan)
+
+    asyncio.run(scenario())
+
+    """THEN 요청이 사라지지 않고, 단일 커버가 끝난 뒤 스캔 후처리가 한 번 실행된다"""
+    assert runs == ["scan-covers"]
+
+
+def test_a_failing_post_scan_precompute_is_logged_and_leaves_nothing_behind(library, monkeypatch, caplog):
+    """GIVEN 스캔 후처리가 예외로 끝나는 경우"""
+    attempts = []
+
+    async def no_overlap():
+        return None
+
+    async def failing_covers():
+        attempts.append("fail")
+        raise RuntimeError("커버 생성 실패")
+
+    async def working_covers():
+        attempts.append("ok")
+
+    monkeypatch.setattr(services.overlap, "precompute_overlaps", no_overlap)
+
+    async def scenario():
+        monkeypatch.setattr(services, "precompute_covers", failing_covers)
+        services._spawn_background(services._precompute_after_scan())
+        await asyncio.sleep(0.05)
+        monkeypatch.setattr(services, "precompute_covers", working_covers)
+        """WHEN 그 뒤에 후처리를 다시 요청하면"""
+        await services._precompute_after_scan()
+
+    with caplog.at_level("ERROR", logger="webtoon-server"):
+        asyncio.run(scenario())
+
+    """THEN 실패는 로그에 남고(확인되지 않은 예외로 묻히지 않는다), 이전 실패가 남긴 상태 때문에 불필요하게 두 번 돌지 않는다"""
+    app_errors = [r for r in caplog.records if r.name == "webtoon-server" and r.exc_info]  # asyncio의 "확인되지 않은 예외" 경고가 아니라 앱 로거의 기록
+    assert any("커버 생성 실패" in str(r.exc_info[1]) for r in app_errors), "예외가 앱 로그에 남지 않았다"
+    assert attempts == ["fail", "ok"]
