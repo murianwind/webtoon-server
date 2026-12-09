@@ -38,9 +38,14 @@ if [ "$(id -u)" != "0" ]; then
     exec "$@"
 fi
 
-case "${RUN_AS_ROOT:-}" in
-    true | 1)
+# 대소문자 구분 없이 true/1/yes면 root 실행. false/0/no/빈 값은 기본(비특권), 그 밖의 값은 오타일 수 있어 알린다.
+case "$(printf '%s' "${RUN_AS_ROOT:-}" | tr '[:upper:]' '[:lower:]')" in
+    true | 1 | yes)
         run_as_root "RUN_AS_ROOT=$RUN_AS_ROOT 이므로 root 권한으로 실행합니다. 가능하면 PUID/PGID로 비특권 실행을 권장합니다." "$@"
+        ;;
+    false | 0 | no | '') ;;
+    *)
+        log "WARNING: RUN_AS_ROOT 값 '$RUN_AS_ROOT'을(를) 알 수 없어 무시합니다(root로 실행하려면 true)."
         ;;
 esac
 
@@ -83,7 +88,10 @@ mkdir -p "$DATA_DIR"
 # 모두 맞으면 -quit 덕분에 첫 불일치에서 멈추므로 재시작마다 오래 걸리지 않는다.
 if [ -n "$(find "$DATA_DIR" \( ! -user "$uid" -o ! -group "$gid" \) -print -quit)" ]; then
     log "$DATA_DIR 소유권을 $uid:$gid 로 맞춥니다."
-    chown -R "$uid:$gid" "$DATA_DIR"
+    if ! chown -R "$uid:$gid" "$DATA_DIR"; then
+        log "ERROR: $DATA_DIR 소유권을 바꾸지 못했습니다(읽기 전용 볼륨이나 NFS 등일 수 있습니다). 호스트에서 $uid:$gid 가 쓸 수 있게 맞추거나, 임시로 RUN_AS_ROOT=true 를 지정하세요."
+        exit 1
+    fi
 fi
 
 exec setpriv --reuid="$uid" --regid="$gid" --clear-groups "$@"

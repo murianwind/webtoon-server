@@ -25,7 +25,7 @@ ENTRYPOINT = ROOT / "docker-entrypoint.sh"
 _STUBS = {
     "id": 'echo "$STUB_UID"\n',
     "find": 'echo "find $*" >> "$STUB_LOG"\necho "$STUB_MISMATCH"\n',
-    "chown": 'echo "chown $*" >> "$STUB_LOG"\n',
+    "chown": 'echo "chown $*" >> "$STUB_LOG"\n[ -z "${STUB_CHOWN_FAIL:-}" ] || { echo "chown: Operation not permitted" >&2; exit 1; }\n',
     "setpriv": (
         'echo "setpriv $*" >> "$STUB_LOG"\n'
         'while [ "${1#--}" != "$1" ]; do shift; done\n'
@@ -96,7 +96,38 @@ def test_run_as_root_wins_over_puid(sandbox):
     assert calls == []
 
 
-@pytest.mark.parametrize("value", ["false", "0", "no", ""])
+@pytest.mark.parametrize("value", ["TRUE", "True", "yes", "YES"])
+def test_run_as_root_accepts_common_spellings(sandbox, value):
+    result, calls = _run(sandbox, {"RUN_AS_ROOT": value})
+
+    assert result.returncode == 0
+    assert "WARNING" in result.stderr
+    assert calls == []
+
+
+def test_unrecognized_run_as_root_value_warns_and_stays_non_root(sandbox):
+    result, calls = _run(sandbox, {"RUN_AS_ROOT": "banana"})
+
+    assert result.returncode == 0
+    assert "RUN_AS_ROOT" in result.stderr and "banana" in result.stderr  # 값을 잘못 쓴 사용자가 알 수 있다
+    assert any(c.startswith("setpriv") for c in calls)
+
+
+def test_failed_chown_stops_the_server_and_explains_the_escape_hatch(sandbox):
+    # 읽기 전용 볼륨, NFS root_squash 등에서 chown이 실패하면 원인과 RUN_AS_ROOT 안내를 남기고 멈춘다.
+    _, _, data_dir = sandbox
+    result, calls = _run(sandbox, {"STUB_CHOWN_FAIL": "1"})
+
+    assert result.returncode != 0
+    assert "started" not in result.stdout
+    assert "바꾸지 못했습니다" in result.stderr  # 실패 원인 안내(이전 로그 줄과 구분되는 문구)
+    assert "Operation not permitted" in result.stderr  # chown이 낸 실제 이유도 함께 남는다
+    assert result.stderr.strip().splitlines()[-1].count("RUN_AS_ROOT") == 1
+    assert str(data_dir) in result.stderr
+    assert not any(c.startswith("setpriv") for c in calls)
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "FALSE", ""])
 def test_other_run_as_root_values_do_not_enable_root(sandbox, value):
     result, calls = _run(sandbox, {"RUN_AS_ROOT": value})
 

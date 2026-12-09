@@ -72,12 +72,13 @@ jobs:
       - name: Server starts as non-root and creates its database
         run: |
           docker volume create smoke-server >/dev/null
-          docker run -d --name smoke -p 8000:8000 -v smoke-server:/data "$IMAGE"
+          docker run -d --name smoke -p 127.0.0.1::8000 -v smoke-server:/data "$IMAGE"
+          port=$(docker port smoke 8000/tcp | head -n1 | sed 's/.*://')
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:8000/api/series >/dev/null; then break; fi
+            if curl -sf http://127.0.0.1:$port/api/series >/dev/null; then break; fi
             sleep 1
           done
-          curl -sf http://localhost:8000/api/series >/dev/null
+          curl -sf http://127.0.0.1:$port/api/series >/dev/null
           docker exec smoke grep '^Uid:' /proc/1/status | tee uid.txt
           grep -q $'\t1000\t' uid.txt
           test "$(docker exec smoke stat -c %u /data/progress.db)" = "1000"
