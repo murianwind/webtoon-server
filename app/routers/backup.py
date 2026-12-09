@@ -33,7 +33,7 @@ router = APIRouter(dependencies=[Depends(access_control.require_admin)])
 
 
 @router.get("/api/backup")
-def export_backup():
+def export_backup(include_sessions: bool = False):
     data = db.export_backup_data()
     profiles_data = profiles.export_all()
     profile_progress_data = profile_progress.export_all()
@@ -44,10 +44,6 @@ def export_backup():
         "progress": data["progress"],
         "app_settings": data["app_settings"],
         "read_chapters": data["read_chapters"],
-        # 관리자 비밀번호(해시) 자체는 재시작마다 새로 만드는 설계라 절대 포함하지
-        # 않지만, "기억된 기기" 목록은 포함한다 - 같은 배포를 DB만 복구하는 상황이면
-        # 관리자 본인이 다시 로그인하지 않아도 되게 해준다.
-        "remembered_devices": auth.export_remembered_devices(),
         # PROFILES_ENABLED를 지금 껐다 켰다 하는 것과 무관하게, 프로필 관련 데이터는
         # 항상 백업에 포함한다 - 나중에 다시 켰을 때 프로필 링크(토큰)를 포함한 모든
         # 설정이 그대로 복원되어야 하기 때문이다.
@@ -65,6 +61,11 @@ def export_backup():
         "profile_devices": profile_devices_data["profile_devices"],
         "profile_device_requests": profile_devices_data["profile_device_requests"],
     }
+    if include_sessions:
+        # 기억된 기기 ID는 관리자 로그인 세션 쿠키 값이라, 이 파일을 가진 사람은 비밀번호 없이 관리자가 될 수 있다.
+        # 그래서 기본 백업에는 넣지 않고, 같은 배포를 DB만 복구하면서 로그인 상태까지 유지하려는 경우에만 켠다.
+        # (관리자 비밀번호 해시 자체는 재시작마다 새로 만드는 설계라 어느 경우에도 포함하지 않는다.)
+        payload["remembered_devices"] = auth.export_remembered_devices()
     body = json.dumps(payload, ensure_ascii=False, indent=2)
     filename = f"webtoon-server-backup-{date.today().isoformat()}.json"
     log.info(
@@ -84,7 +85,8 @@ class RestorePayload(BaseModel):
     progress: list[dict] = []
     app_settings: list[dict] = []
     read_chapters: list[dict] = []
-    remembered_devices: list[dict] = []
+    # None(키 없음)이면 현재 로그인된 기기들을 그대로 둔다. 지우면 복원한 관리자가 바로 로그아웃된다.
+    remembered_devices: list[dict] | None = None
     profiles: list[dict] = []
     profile_browse_filters: list[dict] = []
     profile_allowed_series: list[dict] = []
@@ -116,7 +118,11 @@ async def import_backup(body: RestorePayload):
             progress_count, settings_count, read_count = db.import_backup_data(
                 body.progress, body.app_settings, body.read_chapters, conn=conn
             )
-            remembered_devices_count = auth.import_remembered_devices(body.remembered_devices, conn=conn)
+            remembered_devices_count = (
+                0
+                if body.remembered_devices is None
+                else auth.import_remembered_devices(body.remembered_devices, conn=conn)
+            )
             profiles_count = profiles.import_all(
                 body.profiles, body.profile_browse_filters, body.profile_allowed_series, conn=conn
             )
