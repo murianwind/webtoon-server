@@ -19,11 +19,11 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 ENTRYPOINT = ROOT / "docker-entrypoint.sh"
 
-# 가짜 id는 STUB_UID를, 가짜 stat은 STUB_OWNER("uid:gid")를 그대로 출력한다.
-# chown은 인자만 기록한다. setpriv는 인자를 기록한 뒤 옵션을 떼고 남은 명령을 실행한다.
+# 가짜 id는 STUB_UID를, 가짜 find는 STUB_MISMATCH(소유권이 다른 항목, 비어 있으면 전부 일치)를
+# 그대로 출력한다. chown은 인자만 기록한다. setpriv는 인자를 기록한 뒤 옵션을 떼고 남은 명령을 실행한다.
 _STUBS = {
     "id": 'echo "$STUB_UID"\n',
-    "stat": 'echo "$STUB_OWNER"\n',
+    "find": 'echo "find $*" >> "$STUB_LOG"\necho "$STUB_MISMATCH"\n',
     "chown": 'echo "chown $*" >> "$STUB_LOG"\n',
     "setpriv": (
         'echo "setpriv $*" >> "$STUB_LOG"\n'
@@ -46,7 +46,7 @@ def sandbox(tmp_path):
     return tmp_path, stub_dir, data_dir
 
 
-def _run(sandbox, env_extra=None, uid="0", owner="0:0"):
+def _run(sandbox, env_extra=None, uid="0", mismatch="mismatch"):
     tmp_path, stub_dir, data_dir = sandbox
     log = tmp_path / "calls.log"
     log.write_text("")
@@ -54,7 +54,7 @@ def _run(sandbox, env_extra=None, uid="0", owner="0:0"):
         "PATH": f"{stub_dir}:{os.environ['PATH']}",
         "DATA_DIR": str(data_dir),
         "STUB_UID": uid,
-        "STUB_OWNER": owner,
+        "STUB_MISMATCH": mismatch,
         "STUB_LOG": str(log),
     }
     env.update(env_extra or {})
@@ -76,7 +76,7 @@ def test_root_without_puid_runs_as_root_and_warns(sandbox):
 
 def test_puid_and_pgid_fix_data_ownership_and_drop_privileges(sandbox):
     _, _, data_dir = sandbox
-    result, calls = _run(sandbox, {"PUID": "1000", "PGID": "1001"}, owner="0:0")
+    result, calls = _run(sandbox, {"PUID": "1000", "PGID": "1001"})
 
     assert result.returncode == 0
     assert "started:arg" in result.stdout
@@ -89,12 +89,68 @@ def test_puid_and_pgid_fix_data_ownership_and_drop_privileges(sandbox):
     assert "WARNING" not in result.stderr
 
 
-def test_chown_is_skipped_when_data_dir_already_owned(sandbox):
-    result, calls = _run(sandbox, {"PUID": "1000", "PGID": "1000"}, owner="1000:1000")
+def test_chown_is_skipped_when_everything_is_already_owned(sandbox):
+    result, calls = _run(sandbox, {"PUID": "1000", "PGID": "1000"}, mismatch="")
 
     assert result.returncode == 0
     assert not any(c.startswith("chown") for c in calls)
     assert any(c.startswith("setpriv") for c in calls)
+
+
+def test_chown_runs_when_only_a_nested_file_has_the_wrong_owner(sandbox):
+    # 최상위 폴더는 이미 PUID:PGID여도, 안쪽 progress.db 등이 root 소유로 남아 있으면 고쳐야 한다.
+    _, _, data_dir = sandbox
+    result, calls = _run(
+        sandbox, {"PUID": "1000", "PGID": "1000"}, mismatch=f"{data_dir}/progress.db"
+    )
+
+    assert result.returncode == 0
+    assert f"chown -R 1000:1000 {data_dir}" in calls
+    # 소유권 검사는 폴더 전체(재귀)를 대상으로 한다
+    assert any(c.startswith("find ") and str(data_dir) in c for c in calls)
+
+
+def test_data_dir_defaults_to_the_directory_of_db_path(sandbox):
+    tmp_path, _, _ = sandbox
+    db_dir = tmp_path / "custom"
+    result, calls = _run(
+        sandbox,
+        {"PUID": "1000", "PGID": "1000", "DB_PATH": str(db_dir / "p.db"), "DATA_DIR": ""},
+    )
+
+    assert result.returncode == 0
+    assert db_dir.is_dir()  # 앱이 만들기 전에 소유권을 맞출 수 있도록 먼저 만든다
+    assert f"chown -R 1000:1000 {db_dir}" in calls
+
+
+def test_refuses_to_chown_the_filesystem_root(sandbox):
+    # DB_PATH=/x.db 처럼 폴더가 "/"로 풀리면 chown -R / 가 되어 치명적이므로 거부한다.
+    result, calls = _run(
+        sandbox, {"PUID": "1000", "PGID": "1000", "DB_PATH": "/x.db", "DATA_DIR": ""}
+    )
+
+    assert result.returncode != 0
+    assert "started" not in result.stdout
+    assert not any(c.startswith(("chown", "setpriv")) for c in calls)
+
+
+def test_pgid_alone_is_rejected(sandbox):
+    # PUID 없이 PGID만 주면 의도하지 않은 사용자로 실행될 수 있으므로 시작하지 않는다.
+    result, calls = _run(sandbox, {"PGID": "1000"})
+
+    assert result.returncode != 0
+    assert "PUID" in result.stderr
+    assert "started" not in result.stdout
+    assert calls == []
+
+
+def test_explicit_zero_warns_about_the_zero_not_about_missing_values(sandbox):
+    result, calls = _run(sandbox, {"PUID": "1000", "PGID": "0"})
+
+    assert result.returncode == 0
+    assert "started:arg" in result.stdout
+    assert "0" in result.stderr and "지정하면" not in result.stderr
+    assert calls == []
 
 
 def test_pgid_defaults_to_puid(sandbox):
@@ -117,7 +173,7 @@ def test_puid_zero_is_treated_as_root_with_warning(sandbox):
     {"PUID": "abc"},
     {"PUID": "1000", "PGID": "x1"},
     {"PUID": "-5"},
-    {"PGID": "1 2"},
+    {"PUID": "1000", "PGID": "1 2"},
 ])
 def test_invalid_ids_abort_without_starting_server(sandbox, env):
     result, calls = _run(sandbox, env)

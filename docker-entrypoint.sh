@@ -9,7 +9,9 @@
 # 소유권을 컨테이너가 마음대로 바꾸면 안 되기 때문이다. PUID 사용자가 읽을 수 있게 호스트에서 맞춘다.
 set -eu
 
-DATA_DIR="${DATA_DIR:-/data}"
+# 소유권을 맞출 폴더. 앱이 쓰는 DB_PATH(기본 /data/progress.db)의 폴더를 기본값으로 삼아,
+# DB_PATH를 바꿔도 같은 폴더가 대상이 되게 한다.
+DATA_DIR="${DATA_DIR:-$(dirname "${DB_PATH:-/data/progress.db}")}"
 
 log() {
     echo "[entrypoint] $*" >&2
@@ -23,7 +25,8 @@ is_number() {
 }
 
 run_as_root() {
-    log "WARNING: root 권한으로 실행합니다. 환경변수 PUID/PGID(예: 1000)를 지정하면 비특권 사용자로 실행합니다."
+    log "WARNING: $1"
+    shift
     exec "$@"
 }
 
@@ -32,11 +35,16 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 if [ -z "${PUID:-}" ] && [ -z "${PGID:-}" ]; then
-    run_as_root "$@"
+    run_as_root "root 권한으로 실행합니다. 환경변수 PUID/PGID(예: 1000)를 지정하면 비특권 사용자로 실행합니다." "$@"
 fi
 
-uid="${PUID:-${PGID}}"
-gid="${PGID:-${PUID}}"
+if [ -z "${PUID:-}" ]; then
+    log "ERROR: PGID만 지정되었습니다. PUID도 함께 지정하세요."
+    exit 1
+fi
+
+uid="$PUID"
+gid="${PGID:-$PUID}"
 
 for pair in "PUID:$uid" "PGID:$gid"; do
     if ! is_number "${pair#*:}"; then
@@ -46,10 +54,20 @@ for pair in "PUID:$uid" "PGID:$gid"; do
 done
 
 if [ "$uid" = "0" ] || [ "$gid" = "0" ]; then
-    run_as_root "$@"
+    run_as_root "PUID=$uid, PGID=$gid 에 0(root)이 지정되어 root 권한으로 실행합니다." "$@"
 fi
 
-if [ "$(stat -c '%u:%g' "$DATA_DIR")" != "$uid:$gid" ]; then
+# DB_PATH가 "/x.db"처럼 루트 바로 아래면 폴더가 "/"가 되어 chown -R 이 시스템 전체에 적용된다.
+if [ "$DATA_DIR" = "/" ]; then
+    log "ERROR: 소유권을 맞출 폴더가 '/' 입니다. DB_PATH를 /data 같은 전용 폴더 안으로 지정하세요."
+    exit 1
+fi
+
+mkdir -p "$DATA_DIR"
+
+# 최상위 폴더만이 아니라 안쪽 파일(progress.db, -wal/-shm 등)까지 하나라도 다르면 고친다.
+# 모두 맞으면 -quit 덕분에 첫 불일치에서 멈추므로 재시작마다 오래 걸리지 않는다.
+if [ -n "$(find "$DATA_DIR" \( ! -user "$uid" -o ! -group "$gid" \) -print -quit)" ]; then
     log "$DATA_DIR 소유권을 $uid:$gid 로 맞춥니다."
     chown -R "$uid:$gid" "$DATA_DIR"
 fi

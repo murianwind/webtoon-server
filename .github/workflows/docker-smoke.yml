@@ -48,3 +48,14 @@ jobs:
             sh -c 'id -u && touch /data/probe && stat -c %u /data/probe')
           test "$(echo "$out" | sed -n 1p)" = "1000"
           test "$(echo "$out" | sed -n 2p)" = "1000"
+
+      - name: Rejects invalid PUID without starting the server
+        run: |
+          if docker run --rm -e PUID=abc "$IMAGE" echo started >out.log 2>err.log; then
+            echo "invalid PUID must fail"; exit 1
+          fi
+          grep -q "PUID" err.log
+          ! grep -q started out.log
+
+      - name: setpriv is available in the base image
+        run: docker run --rm --entrypoint setpriv "$IMAGE" --version
