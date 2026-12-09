@@ -51,6 +51,7 @@ def fresh_precompute_lock(monkeypatch):
     import asyncio
 
     monkeypatch.setattr(services, "_global_precompute_lock", asyncio.Lock())
+    monkeypatch.setattr(services, "_post_scan_precompute_waiting", False)  # 대기 상태에서 중단된 테스트가 다음 테스트에 남기지 않게
 
 
 @pytest.fixture

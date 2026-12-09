@@ -211,3 +211,46 @@ def test_a_failing_post_scan_precompute_is_logged_and_leaves_nothing_behind(libr
     app_errors = [r for r in caplog.records if r.name == "webtoon-server" and r.exc_info]  # asyncio의 "확인되지 않은 예외" 경고가 아니라 앱 로거의 기록
     assert any("커버 생성 실패" in str(r.exc_info[1]) for r in app_errors), "예외가 앱 로그에 남지 않았다"
     assert attempts == ["fail", "ok"]
+
+
+def test_cancelling_a_waiting_post_scan_request_leaves_the_state_clean_for_later_requests(library, monkeypatch):
+    """GIVEN 개별 커버 작업이 락을 잡고 있어 스캔 후처리 요청이 락을 기다리는 중일 때
+    (알려진 한계: 이 요청이 취소되면 이 요청이 대신 처리하기로 한 합쳐진 요청도 함께 사라진다. 서버 종료 중에만 생긴다)"""
+    runs = []
+
+    async def no_overlap():
+        return None
+
+    async def scan_covers():
+        runs.append("scan-covers")
+
+    monkeypatch.setattr(services.overlap, "precompute_overlaps", no_overlap)
+    monkeypatch.setattr(services, "precompute_covers", scan_covers)
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def one_cover():
+            await gate.wait()
+
+        holder = asyncio.create_task(services._run_precompute(one_cover))
+        await asyncio.sleep(0.02)
+        waiting = asyncio.create_task(services._precompute_after_scan())
+        await asyncio.sleep(0.02)
+        assert services._post_scan_precompute_waiting is True
+
+        """WHEN 기다리던 요청이 락을 얻기 전에 취소되면"""
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+        """THEN 대기 상태가 남지 않고"""
+        assert services._post_scan_precompute_waiting is False
+        gate.set()
+        await holder
+
+        """AND 그 뒤에 들어온 요청은 정상적으로 돈다(영영 합쳐져 버려지지 않는다)"""
+        await services._precompute_after_scan()
+
+    asyncio.run(scenario())
+    assert runs == ["scan-covers"]
