@@ -1,0 +1,49 @@
+name: Docker image smoke test
+
+# PR에서는 test.yml이 이미지를 만들지 않고, build.yml은 main에 푸시될 때만 이미지를 만든다.
+# 그래서 Dockerfile/베이스 이미지/의존성/엔트리포인트를 바꾸는 PR(예: Dependabot의
+# python 3.x 올리기)이 이미지를 깨뜨려도 main에 합쳐지기 전에는 알 수 없었다.
+# 이 워크플로우는 그런 PR에서만 이미지를 실제로 빌드해 최소한의 동작을 확인한다.
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "docker-entrypoint.sh"
+      - "requirements.txt"
+      - ".github/workflows/docker-smoke.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: webtoon-server:ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t "$IMAGE" .
+
+      - name: Import app and native libraries
+        run: >
+          docker run --rm --entrypoint python "$IMAGE"
+          -c "import app.main, cv2, numpy, PIL"
+
+      - name: Runs as root with a warning when PUID/PGID are not set
+        run: |
+          out=$(docker run --rm "$IMAGE" id -u 2>err.log)
+          test "$out" = "0"
+          grep -q "WARNING" err.log
+
+      - name: Drops to PUID/PGID and can write to /data
+        run: |
+          data=$(mktemp -d)
+          out=$(docker run --rm -e PUID=1000 -e PGID=1000 -v "$data:/data" "$IMAGE" \
+            sh -c 'id -u && touch /data/probe')
+          test "$(echo "$out" | head -n1)" = "1000"
+          test "$(stat -c %u "$data/probe")" = "1000"
