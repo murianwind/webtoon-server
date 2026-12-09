@@ -470,3 +470,32 @@ def test_a_symlinked_platform_folder_inside_the_library_still_works(client, libr
     """THEN 예전처럼 읽힌다(막는 대상은 platform 값이 한 단계 폴더 이름이 아닌 경우뿐이다)"""
     assert result is not None
     assert result[0]["title"] == "무언가"
+
+
+# ---- 봇 리뷰 반영: 같은 입력을 쓰는 다른 경로와 회귀 방지 테스트 ----
+
+@pytest.mark.parametrize("platform", ["../outside_secret", "naver/../../outside_secret", "na\x00ver", ""])
+def test_streaming_scan_ignores_a_platform_that_is_not_a_single_library_folder(client, library, platform):
+    """GIVEN 라이브러리 밖에 시리즈 폴더가 있을 때(지금은 호출자가 폴더 목록만 넘겨 안전하지만, 이 함수도 같은 입력을 받는다)"""
+    make_chapter_zip(str(library.parent / "outside_secret" / "무언가" / "001.zip"))
+
+    """WHEN 한 단계 폴더 이름이 아닌 platform으로 스트리밍 스캔을 시작하면"""
+    found = list(scan.iter_platform_series_streaming(platform))
+
+    """THEN 아무것도 훑지 않는다(나중에 사용자 입력이 이 함수에 닿아도 라이브러리 밖을 읽지 않는다)"""
+    assert found == []
+
+
+def test_a_valid_platform_with_an_unknown_series_is_simply_not_found(client, library):
+    """GIVEN 정상 platform 폴더가 있고 거기에 없는 시리즈 이름일 때 / THEN 가드가 정상 값을 막는 게 아니라 그냥 None이다"""
+    make_chapter_zip(str(library / "naver" / "있는시리즈" / "001.zip"))
+    assert scan.scan_single_series("naver", "없는시리즈") is None
+    assert scan.scan_single_series("naver", "있는시리즈") is not None
+
+
+@pytest.mark.parametrize("series_ref", ["../x", "../../outside_secret/무언가", "무언가/../../../outside_secret"])
+def test_series_ref_that_climbs_out_of_the_platform_folder_is_rejected(client, library, series_ref):
+    """GIVEN platform은 유효하고 라이브러리 밖에 시리즈 폴더가 있을 때 / THEN series_ref로 platform 밖에 닿으려 해도 읽지 않는다"""
+    make_chapter_zip(str(library.parent / "outside_secret" / "무언가" / "001.zip"))
+    make_chapter_zip(str(library / "naver" / "무언가" / "001.zip"))
+    assert scan.scan_single_series("naver", series_ref) is None

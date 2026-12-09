@@ -392,6 +392,11 @@ def iter_platform_series_streaming(platform: str):
     series_entry에 "excluded" 플래그를 남겨서, 그 판단(숨길지 말지)은 이 결과를
     쓰는 쪽(관리자 메인 목록 API)이 하도록 넘긴다.
     """
+    # 지금은 호출자가 폴더 목록(list_platforms_in_scan_order)에서 나온 이름만 넘기지만, 이 함수도 platform으로
+    # 경로를 만든다. 나중에 사용자 입력이 닿아도 라이브러리 밖을 훑지 않도록 단일 폴더 이름만 받는다.
+    if not _is_single_path_component(platform):
+        log.warning(f"경로 탐색 시도 차단: platform={platform!r}은 라이브러리 바로 아래 폴더 이름이 아님")
+        return
     platform_path = os.path.join(LIBRARY_ROOT, platform)
     if not os.path.isdir(platform_path):
         return
