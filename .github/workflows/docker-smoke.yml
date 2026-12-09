@@ -3,7 +3,7 @@ name: Docker image smoke test
 # PR에서는 test.yml이 이미지를 만들지 않고, build.yml은 main에 푸시될 때만 이미지를 만든다.
 # 그래서 Dockerfile/베이스 이미지/의존성/엔트리포인트를 바꾸는 PR(예: Dependabot의
 # python 3.x 올리기)이 이미지를 깨뜨려도 main에 합쳐지기 전에는 알 수 없었다.
-# 이 워크플로우는 그런 PR에서만 이미지를 실제로 빌드해 최소한의 동작을 확인한다.
+# 이 워크플로우는 그런 PR에서만 이미지를 실제로 빌드해 최소한의 동작(비특권 실행, 서버 기동, DB 생성)을 확인한다.
 on:
   pull_request:
     paths:
@@ -34,20 +34,29 @@ jobs:
           docker run --rm --entrypoint python "$IMAGE"
           -c "import app.main, cv2, numpy, PIL"
 
-      - name: Runs as root with a warning when PUID/PGID are not set
+      - name: Drops to the default user 1000 when nothing is set
         run: |
-          out=$(docker run --rm "$IMAGE" id -u 2>err.log)
+          docker volume create smoke-default >/dev/null
+          out=$(docker run --rm -v smoke-default:/data "$IMAGE" sh -c 'id -u && touch /data/probe && stat -c %u /data/probe' 2>err.log)
+          test "$(echo "$out" | sed -n 1p)" = "1000"
+          test "$(echo "$out" | sed -n 2p)" = "1000"
+          grep -q "RUN_AS_ROOT" err.log
+
+      - name: Keeps root with a warning when RUN_AS_ROOT=true
+        run: |
+          out=$(docker run --rm -e RUN_AS_ROOT=true "$IMAGE" id -u 2>err.log)
           test "$out" = "0"
           grep -q "WARNING" err.log
 
-      - name: Drops to PUID/PGID and can write to /data
+      - name: Drops to custom PUID/PGID and can write to /data
         run: |
-          data=$(mktemp -d)
-          # 소유권을 바꾸면 러너 사용자는 호스트에서 이 폴더를 읽을 수 없으므로 컨테이너 안에서 확인한다.
-          out=$(docker run --rm -e PUID=1000 -e PGID=1000 -v "$data:/data" "$IMAGE" \
-            sh -c 'id -u && touch /data/probe && stat -c %u /data/probe')
-          test "$(echo "$out" | sed -n 1p)" = "1000"
-          test "$(echo "$out" | sed -n 2p)" = "1000"
+          docker volume create smoke-custom >/dev/null
+          # 소유권을 바꾸면 러너 사용자는 호스트에서 볼륨을 읽을 수 없으므로 컨테이너 안에서 확인한다.
+          out=$(docker run --rm -e PUID=2000 -e PGID=2001 -v smoke-custom:/data "$IMAGE" \
+            sh -c 'id -u && id -g && touch /data/probe && stat -c %u:%g /data/probe')
+          test "$(echo "$out" | sed -n 1p)" = "2000"
+          test "$(echo "$out" | sed -n 2p)" = "2001"
+          test "$(echo "$out" | sed -n 3p)" = "2000:2001"
 
       - name: Rejects invalid PUID without starting the server
         run: |
@@ -59,3 +68,25 @@ jobs:
 
       - name: setpriv is available in the base image
         run: docker run --rm --entrypoint setpriv "$IMAGE" --version
+
+      - name: Server starts as non-root and creates its database
+        run: |
+          docker volume create smoke-server >/dev/null
+          docker run -d --name smoke -p 127.0.0.1::8000 -v smoke-server:/data "$IMAGE"
+          port=$(docker port smoke 8000/tcp | head -n1 | sed 's/.*://')
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:$port/api/series >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:$port/api/series >/dev/null
+          docker exec smoke grep '^Uid:' /proc/1/status | tee uid.txt
+          grep -q $'\t1000\t' uid.txt
+          test "$(docker exec smoke stat -c %u /data/progress.db)" = "1000"
+
+      - name: Show server logs on failure
+        if: failure()
+        run: docker logs smoke || true
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f smoke >/dev/null 2>&1 || true
