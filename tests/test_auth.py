@@ -71,3 +71,42 @@ def test_remembered_device_lifecycle(library):
 
     """THEN 더 이상 기억된 상태가 아니다"""
     assert auth.is_device_remembered(device_id) is False
+
+
+def test_expired_failed_attempts_are_purged_for_every_client(library, monkeypatch):
+    """GIVEN 여러 IP가 한 번씩 틀리고 잠금 시간이 지나 다시 오지 않는 상태(IP를 바꿔가며 찍어보는 시도 포함)"""
+    auth.init_schema()
+    password = auth.ensure_admin_password_exists()
+    now = auth.datetime.utcnow().timestamp()
+    expired = now - auth.LOCKOUT_SECONDS - 1
+    monkeypatch.setattr(
+        auth,
+        "_failed_attempts",
+        {"9.9.9.1": [expired], "9.9.9.2": [expired, expired], "9.9.9.3": [now - 1]},
+    )
+
+    """WHEN 전혀 다른 IP에서 로그인을 시도하면"""
+    assert auth.verify_admin_password(password, client_key="1.1.1.1") is True
+
+    """THEN 만료된 기록만 담긴 IP는 사전에서 사라지고(메모리가 계속 늘지 않는다), 아직 유효한 기록은 남는다"""
+    assert set(auth._failed_attempts) == {"9.9.9.3"}
+
+
+def test_lockout_still_applies_after_purging(library, monkeypatch):
+    """GIVEN 한 IP가 방금 잠금 한도만큼 틀렸고, 다른 IP의 오래된 기록이 있을 때"""
+    auth.init_schema()
+    password = auth.ensure_admin_password_exists()
+    now = auth.datetime.utcnow().timestamp()
+    monkeypatch.setattr(
+        auth,
+        "_failed_attempts",
+        {"2.2.2.2": [now - 1] * auth.MAX_FAILED_ATTEMPTS, "9.9.9.1": [now - auth.LOCKOUT_SECONDS - 1]},
+    )
+
+    """WHEN 잠긴 IP가 맞는 비밀번호를 넣으면"""
+    ok = auth.verify_admin_password(password, client_key="2.2.2.2")
+
+    """THEN 여전히 거절되고, 잠금 기록은 정리되지 않는다"""
+    assert ok is False
+    assert len(auth._failed_attempts["2.2.2.2"]) == auth.MAX_FAILED_ATTEMPTS
+    assert "9.9.9.1" not in auth._failed_attempts

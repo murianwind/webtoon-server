@@ -103,15 +103,26 @@ def ensure_admin_password_exists() -> str:
     return raw_password
 
 
+def _purge_expired_attempts(now: float) -> None:
+    """잠금 시간이 지난 실패 기록을 모든 접속자 몫까지 지운다. 예전에는 로그인에 성공해야만 그 접속자의 기록이 지워져서,
+    IP를 바꿔가며 틀리는 시도가 쌓이면 `_failed_attempts`가 계속 커졌다(남아 있는 건 유효한 기록뿐이라 크기는 시도 속도에 비례)."""
+    for key in list(_failed_attempts):
+        recent = [t for t in _failed_attempts[key] if now - t < LOCKOUT_SECONDS]
+        if recent:
+            _failed_attempts[key] = recent
+        else:
+            del _failed_attempts[key]
+
+
 def verify_admin_password(password: str, client_key: str) -> bool:
     """
     client_key는 잠금 판단 단위(보통 접속 IP)다. 짧은 시간에 너무 많이 틀리면 무조건
     실패로 처리해서, 무작위로 계속 찍어보는 시도를 막는다.
     """
     now = datetime.utcnow().timestamp()
-    attempts = [t for t in _failed_attempts.get(client_key, []) if now - t < LOCKOUT_SECONDS]
+    _purge_expired_attempts(now)
+    attempts = _failed_attempts.get(client_key, [])
     if len(attempts) >= MAX_FAILED_ATTEMPTS:
-        _failed_attempts[client_key] = attempts
         return False
 
     with db.db_connection() as conn:
@@ -121,8 +132,7 @@ def verify_admin_password(password: str, client_key: str) -> bool:
 
     ok = _verify_password(password, row[0])
     if not ok:
-        attempts.append(now)
-        _failed_attempts[client_key] = attempts
+        _failed_attempts[client_key] = [*attempts, now]
     else:
         _failed_attempts.pop(client_key, None)
     return ok
