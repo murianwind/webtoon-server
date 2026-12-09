@@ -37,16 +37,18 @@ def _as_stored_id(device_id: str) -> str:
 
 
 def _migrate_plain_ids(conn) -> None:
-    """예전 버전이 원본으로 저장한 기기 ID를 해시로 바꾼다(여러 번 실행해도 안전). 가족 쿠키는 그대로 유효하다."""
+    """예전 버전이 원본으로 저장한 기기 ID를 해시로 바꾼다(여러 번 실행해도 안전). 가족 쿠키는 그대로 유효하다.
+    같은 해시 행이 이미 있어 기본키가 겹치면(비정상 데이터) 원본 행을 지워서 시작이 막히지 않게 한다."""
     for table in ("profile_devices", "profile_device_requests"):
         rows = conn.execute(
             f"SELECT profile_id, device_id FROM {table} WHERE device_id NOT LIKE ?", (_HASH_PREFIX + "%",)
         ).fetchall()
         for profile_id, device_id in rows:
             conn.execute(
-                f"UPDATE {table} SET device_id = ? WHERE profile_id = ? AND device_id = ?",
+                f"UPDATE OR IGNORE {table} SET device_id = ? WHERE profile_id = ? AND device_id = ?",
                 (hash_device_id(device_id), profile_id, device_id),
             )
+        conn.execute(f"DELETE FROM {table} WHERE device_id NOT LIKE ?", (_HASH_PREFIX + "%",))
 
 
 def init_schema() -> None:

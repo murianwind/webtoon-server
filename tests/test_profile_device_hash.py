@@ -122,3 +122,43 @@ def test_backup_has_no_plain_device_cookie_and_family_device_survives_restore(pr
     assert all(c.get(f"/p/{token}/api/series").status_code == 200 for c in family)
     """AND 새 기기는 2자리가 차 있어 여전히 승인 대기로 막힌다"""
     assert TestClient(profile_setup["app"]).get(f"/p/{token}/api/series").status_code == 403
+
+
+def test_migration_survives_a_plain_row_that_collides_with_its_hash(library):
+    """GIVEN 같은 기기의 원본 행과 이미 해시된 행이 함께 있는 비정상 DB"""
+    devices.init_schema()
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("INSERT INTO profile_devices VALUES ('p1',?,'해시','t','t')", (devices.hash_device_id("dup"),))
+        conn.execute("INSERT INTO profile_devices VALUES ('p1','dup','원본','t','t')")
+
+    """WHEN 스키마를 초기화해도(서버 시작)"""
+    devices.init_schema()
+
+    """THEN 예외 없이 끝나고 해시 행 하나만 남는다"""
+    assert _stored_device_ids("profile_devices") == [devices.hash_device_id("dup")]
+    assert devices.is_device_registered("p1", "dup") is True
+
+
+def test_a_stored_hash_presented_as_a_cookie_is_not_accepted(library):
+    """GIVEN 등록된 기기와, 백업에서 읽을 수 있는 저장 해시 값"""
+    devices.init_schema()
+    devices.register_device("p1", "dev-a", "A")
+    stored = _stored_device_ids("profile_devices")[0]
+
+    """THEN 그 값을 쿠키로 내밀어도(접두사 포함) 등록된 기기로 인정되지 않고 대기 요청도 만들어지지 않는다"""
+    assert devices.is_device_registered("p1", stored) is False
+    assert devices.get_pending_request("p1", stored) is None
+
+
+def test_reject_removes_a_hashed_pending_request(library):
+    """GIVEN 해시로 저장된 대기 요청"""
+    devices.init_schema()
+    devices.create_pending_request("p1", "dev-x", "X")
+    stored_id = devices.list_pending_requests("p1")[0]["device_id"]
+
+    """WHEN 관리자가 목록의 식별자로 거절하면"""
+    devices.reject_request("p1", stored_id)
+
+    """THEN 요청이 사라져 그 기기는 다시 신청부터 할 수 있다"""
+    assert devices.list_pending_requests("p1") == []
+    assert devices.get_pending_request("p1", "dev-x") is None
