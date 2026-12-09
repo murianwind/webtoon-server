@@ -127,6 +127,30 @@ def test_failed_chown_stops_the_server_and_explains_the_escape_hatch(sandbox):
     assert not any(c.startswith("setpriv") for c in calls)
 
 
+def test_failed_mkdir_also_explains_the_escape_hatch(sandbox):
+    # 읽기 전용 파일시스템 등에서 데이터 폴더를 만들지 못하는 경우도 chown 실패와 같은 안내를 남긴다.
+    tmp_path, _, _ = sandbox
+    blocker = tmp_path / "file"
+    blocker.write_text("폴더가 아니라 파일")
+    result, calls = _run(sandbox, {"DATA_DIR": str(blocker / "data")})
+
+    assert result.returncode != 0
+    assert "started" not in result.stdout
+    assert "만들지 못했습니다" in result.stderr
+    assert not any(c.startswith(("chown", "setpriv")) for c in calls)
+
+
+@pytest.mark.parametrize("env", [{"PUID": "0"}, {"PGID": "0"}])
+def test_zero_alone_still_means_root_with_warning(sandbox, env):
+    # 기본 uid(1000)가 생긴 뒤에도 한쪽만 0으로 지정한 경우를 root 실행으로 다룬다.
+    result, calls = _run(sandbox, env)
+
+    assert result.returncode == 0
+    assert "started:arg" in result.stdout
+    assert "WARNING" in result.stderr
+    assert calls == []
+
+
 @pytest.mark.parametrize("value", ["false", "0", "no", "FALSE", ""])
 def test_other_run_as_root_values_do_not_enable_root(sandbox, value):
     result, calls = _run(sandbox, {"RUN_AS_ROOT": value})

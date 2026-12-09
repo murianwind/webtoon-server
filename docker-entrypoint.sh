@@ -82,7 +82,10 @@ if [ "$DATA_DIR" = "/" ]; then
     exit 1
 fi
 
-mkdir -p "$DATA_DIR"
+if ! mkdir -p "$DATA_DIR"; then
+    log "ERROR: $DATA_DIR 폴더를 만들지 못했습니다(읽기 전용 파일시스템일 수 있습니다). 볼륨 설정을 확인하거나, 임시로 RUN_AS_ROOT=true 를 지정하세요."
+    exit 1
+fi
 
 # 최상위 폴더만이 아니라 안쪽 파일(progress.db, -wal/-shm 등)까지 하나라도 다르면 고친다.
 # 모두 맞으면 -quit 덕분에 첫 불일치에서 멈추므로 재시작마다 오래 걸리지 않는다.
