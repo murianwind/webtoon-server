@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
 from collections import OrderedDict
+from stat import S_ISDIR
 
 from . import db
 
@@ -238,6 +239,26 @@ def _parse_chapter_label_raw(stem: str, series_name: str = "") -> tuple[int, str
     return sort_key, label
 
 
+_PERMISSION_HINT = "컨테이너 실행 사용자(PUID/PGID)가 이 폴더를 읽을 수 있는지, 마운트가 붙어 있는지 확인하세요."
+
+# 이미 로그로 알린 문제. scan-status 폴링처럼 같은 목록을 자주 읽어도 같은 경고가 반복되지 않게 하고,
+# 문제가 해결됐다가 다시 생기면 다시 알린다.
+_reported_platform_problems: set[tuple[str, str]] = set()
+
+
+_reported_platform_problems_lock = threading.Lock()
+
+
+def _report_platform_problems(current: dict[tuple[str, str], str]) -> None:
+    # 스캔 스레드와 상태 조회가 동시에 불러도 같은 경고가 두 번 나오지 않게 한다.
+    with _reported_platform_problems_lock:
+        _reported_platform_problems.intersection_update(current)
+        for key, message in current.items():
+            if key not in _reported_platform_problems:
+                _reported_platform_problems.add(key)
+                log.warning(message)
+
+
 def list_platforms_in_scan_order() -> list[str]:
     """
     스캔할 플랫폼 폴더 목록을, 로컬이 먼저 오고 네트워크 드라이브가 나중에 오도록 정렬해서
@@ -246,13 +267,38 @@ def list_platforms_in_scan_order() -> list[str]:
     SLOW_PLATFORMS(콤마로 구분한 플랫폼 폴더명)로 직접 지정하게 한다. 지정된 플랫폼은
     항상 뒤로 미뤄지고, 나머지는 기존처럼 이름순이다.
     """
-    if not os.path.isdir(LIBRARY_ROOT):
+    problems: dict[tuple[str, str], str] = {}
+    try:
+        if not S_ISDIR(os.stat(LIBRARY_ROOT).st_mode):
+            return []
+        names = sorted(os.listdir(LIBRARY_ROOT))
+    except FileNotFoundError:
+        return []  # 라이브러리를 아직 안 붙인 상태는 문제로 보지 않는다
+    except OSError as e:
+        problems[(LIBRARY_ROOT, type(e).__name__)] = (
+            f"라이브러리 폴더({LIBRARY_ROOT})를 읽을 수 없습니다 ({e.strerror}). {_PERMISSION_HINT}"
+        )
+        _report_platform_problems(problems)
         return []
-    platforms = [
-        name for name in sorted(os.listdir(LIBRARY_ROOT))
-        if os.path.isdir(os.path.join(LIBRARY_ROOT, name))
-    ]
+    platforms = []
+    unreadable = set()
+    for name in names:
+        try:
+            is_dir = S_ISDIR(os.stat(os.path.join(LIBRARY_ROOT, name)).st_mode)
+        except OSError as e:
+            # 예전에는 os.path.isdir()가 이 오류를 삼켜서 '폴더가 아님'으로 보고 로그 없이 빠졌다.
+            hint = _PERMISSION_HINT if isinstance(e, PermissionError) else "끊어진 링크이거나 도중에 사라진 폴더일 수 있습니다."
+            problems[(name, type(e).__name__)] = f"'{name}' 폴더를 읽을 수 없어 건너뜁니다 ({e.strerror}). {hint}"
+            unreadable.add(name)
+            continue
+        if is_dir:
+            platforms.append(name)
     slow = {p.strip() for p in os.environ.get("SLOW_PLATFORMS", "").split(",") if p.strip()}
+    for name in sorted(slow - set(platforms) - unreadable):
+        problems[(name, "SLOW_PLATFORMS")] = (
+            f"SLOW_PLATFORMS에 지정한 '{name}' 폴더를 {LIBRARY_ROOT}에서 찾지 못했습니다. 이름과 마운트(볼륨 연결)를 확인하세요."
+        )
+    _report_platform_problems(problems)
     fast_platforms = [p for p in platforms if p not in slow]
     slow_platforms = [p for p in platforms if p in slow]
     return fast_platforms + slow_platforms
