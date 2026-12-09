@@ -114,3 +114,31 @@ def test_the_size_limit_is_enforced_while_reading_not_only_from_the_file_size(se
 
     """THEN 실제로 읽은 바이트가 상한을 넘으면 거부한다"""
     assert scan._parse_series_info(str(series_dir)) is None
+
+
+def test_a_utf16_file_exactly_at_the_size_limit_is_parsed(series_dir, monkeypatch):
+    """GIVEN UTF-16으로 저장된 정상 파일과, 상한을 정확히 그 파일 크기로 맞춘 상태(바이트 기준 경계)"""
+    _write(series_dir, VALID.replace('encoding="utf-8"', ""), encoding="utf-16")
+    size = (series_dir / "info.xml").stat().st_size
+    monkeypatch.setattr(scan, "INFO_MAX_BYTES", size)
+
+    """THEN 상한과 같은 크기는 정상 파싱되고"""
+    assert scan._parse_series_info(str(series_dir))["summary"] == "줄거리"
+
+    """AND 상한이 1바이트 작아지면 같은 파일이 거부된다"""
+    monkeypatch.setattr(scan, "INFO_MAX_BYTES", size - 1)
+    assert scan._parse_series_info(str(series_dir)) is None
+
+
+@pytest.mark.parametrize("content", ["<ComicInfo><Summary>닫히지 않은 태그", ""], ids=["malformed", "empty"])
+def test_malformed_or_empty_files_are_ignored_with_a_warning(series_dir, caplog, content):
+    """GIVEN 깨진 XML(닫히지 않은 태그)이나 빈 info.xml"""
+    _write(series_dir, content)
+
+    """WHEN 읽으면"""
+    with caplog.at_level(logging.WARNING, logger="webtoon-server"):
+        info = scan._parse_series_info(str(series_dir))
+
+    """THEN 예외 없이 None이고, 경고가 남는다(스캔은 계속된다)"""
+    assert info is None
+    assert any("info.xml" in r.getMessage() for r in caplog.records)
