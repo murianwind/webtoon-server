@@ -92,3 +92,105 @@ def test_background_tasks_started_at_startup_are_stopped_at_shutdown(main_module
 
     """THEN 종료할 때 그 태스크가 취소되어 정리된다"""
     assert state["cancelled"] is True
+
+
+def test_tasks_already_started_are_stopped_when_startup_itself_fails(main_module, monkeypatch):
+    """GIVEN 첫 스캔 태스크를 띄운 뒤 시작 단계 하나가 예외를 내는 상황(예: 재스캔 설정 처리 실패)
+
+    (테스트 클라이언트가 닫힐 때 이벤트 루프가 남은 태스크를 어차피 취소하므로, 결과만 보면 구분이 안 된다. 그래서 lifespan이
+    스스로 태스크를 취소하고 기다리는지(gather 호출)를 확인한다.)"""
+    created: list[asyncio.Task] = []
+    awaited: list[asyncio.Task] = []
+    real_create_task, real_gather = asyncio.create_task, asyncio.gather
+
+    def spy_create_task(coro, **kwargs):
+        task = real_create_task(coro, **kwargs)
+        created.append(task)
+        return task
+
+    def spy_gather(*aws, **kwargs):
+        awaited.extend(aws)
+        return real_gather(*aws, **kwargs)
+
+    async def endless_scan():
+        await asyncio.sleep(3600)
+
+    def broken_step():
+        raise RuntimeError("startup failed")
+
+    monkeypatch.setattr(asyncio, "create_task", spy_create_task)
+    monkeypatch.setattr(asyncio, "gather", spy_gather)
+    monkeypatch.setattr(services, "initial_scan", endless_scan)
+    monkeypatch.setattr(services, "is_rescan_enabled", lambda: True)
+    monkeypatch.setattr(main_module, "_log_rescan_mode", broken_step)
+
+    """WHEN 서버를 시작하면"""
+    with pytest.raises(RuntimeError, match="startup failed"):
+        with TestClient(main_module.app):
+            pass
+
+    """THEN 시작은 실패하지만, lifespan이 이미 띄운 태스크를 직접 취소하고 정리한다"""
+    assert created
+    assert all(task in awaited for task in created)
+    assert all(task.cancelled() for task in created)
+
+
+def test_the_auto_rescan_task_is_stopped_at_shutdown(main_module, monkeypatch):
+    """GIVEN 자동 재스캔이 켜져 있고 끝나지 않는 재스캔 루프"""
+    state = {"cancelled": False}
+
+    async def endless_loop():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+
+    monkeypatch.setattr(services, "is_rescan_enabled", lambda: True)
+    monkeypatch.setattr(services, "auto_rescan_loop", endless_loop)
+
+    """WHEN 서버를 시작했다가 종료하면 THEN 재스캔 루프도 취소된다"""
+    with TestClient(main_module.app):
+        pass
+    assert state["cancelled"] is True
+
+
+def test_the_admin_password_is_ready_before_the_scan_starts(main_module, monkeypatch):
+    """GIVEN 비밀번호 발급과 첫 스캔 태스크 생성 순서를 기록하도록 바꿔 두고"""
+    events: list[str] = []
+    original = auth.ensure_admin_password_exists
+
+    def recorded_password():
+        events.append("password")
+        return original()
+
+    async def _noop():
+        pass
+
+    def fake_initial_scan():
+        events.append("scan")
+        return _noop()
+
+    monkeypatch.setattr(auth, "ensure_admin_password_exists", recorded_password)
+    monkeypatch.setattr(services, "initial_scan", fake_initial_scan)
+
+    """WHEN 서버가 시작되면 THEN 비밀번호가 스캔 시작보다 먼저 만들어진다"""
+    with TestClient(main_module.app):
+        pass
+    assert events.index("password") < events.index("scan")
+
+
+def test_profile_features_are_skipped_when_disabled(library, monkeypatch):
+    """GIVEN 프로필 기능이 꺼진 상태(기본)"""
+    import app.main as main
+
+    monkeypatch.delenv("PROFILES_ENABLED", raising=False)
+    importlib.reload(main)
+    calls: list[str] = []
+    monkeypatch.setattr(auth, "init_schema", lambda: calls.append("auth.init_schema"))
+    monkeypatch.setattr(auth, "ensure_admin_password_exists", lambda: calls.append("password"))
+
+    """WHEN 서버를 시작하면 THEN 프로필 스키마도 비밀번호 발급도 일어나지 않는다"""
+    with TestClient(main.app):
+        pass
+    assert calls == []

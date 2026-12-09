@@ -49,7 +49,7 @@ STATIC_DIR = os.environ.get("STATIC_DIR", "/app/static")  # 미들웨어에서�
 # 서빙해야 해서(기기 승인 대기 화면), 파일 맨 아래 정적 마운트보다 위로 옮겨서 정의한다.
 
 # ---------------------------------------------------------------------------
-# 앱 생명주기: 스키마 초기화 → 시작 시 스캔, 자동 재스캔 예약, (켜져있으면) 관리자 비밀번호 발급
+# 앱 생명주기: 스키마 초기화 → (켜져있으면) 관리자 비밀번호 발급 → 시작 시 스캔, 자동 재스캔 예약
 # ---------------------------------------------------------------------------
 
 
@@ -101,26 +101,27 @@ def _issue_admin_password() -> asyncio.Task:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    _init_schemas()
-
-    # 첫 스캔도 백그라운드로 돌린다 - 네트워크 드라이브(원드라이브 등)가 섞여 있으면 전체 스캔에 시간이 걸릴 수 있는데,
-    # 그걸 여기서 기다리면 컨테이너 시작 자체가 그만큼 느려진다. create_task로 넘기면 서버는 바로 요청을 받기 시작하고,
-    # 플랫폼별로 스캔이 끝나는 대로 목록에 자연스럽게 반영된다.
-    background = [asyncio.create_task(services.initial_scan())]
-
-    if services.is_rescan_enabled():
-        _log_rescan_mode()
-        background.append(asyncio.create_task(services.auto_rescan_loop()))
-    else:
-        log.info("자동 재스캔 비활성화됨 (RESCAN_INTERVAL_SECONDS <= 0)")
-
-    if PROFILES_ENABLED:
-        background.append(_issue_admin_password())
-
+    # 시작 도중 어느 단계에서 예외가 나도 이미 띄운 태스크가 남지 않도록, 태스크를 만드는 부분까지 전부 try 안에 둔다.
+    background: list[asyncio.Task] = []
     try:
+        _init_schemas()
+        if PROFILES_ENABLED:
+            background.append(_issue_admin_password())  # 스캔이 돌기 전에 비밀번호까지 준비해 둔다
+
+        # 첫 스캔도 백그라운드로 돌린다 - 네트워크 드라이브(원드라이브 등)가 섞여 있으면 전체 스캔에 시간이 걸릴 수 있는데,
+        # 그걸 여기서 기다리면 컨테이너 시작 자체가 그만큼 느려진다. create_task로 넘기면 서버는 바로 요청을 받기 시작하고,
+        # 플랫폼별로 스캔이 끝나는 대로 목록에 자연스럽게 반영된다.
+        background.append(asyncio.create_task(services.initial_scan()))
+
+        if services.is_rescan_enabled():
+            _log_rescan_mode()
+            background.append(asyncio.create_task(services.auto_rescan_loop()))
+        else:
+            log.info("자동 재스캔 비활성화됨 (RESCAN_INTERVAL_SECONDS <= 0)")
+
         yield
     finally:
-        # 종료할 때 우리가 띄운 태스크를 정리한다(참조를 들고 있어 중간에 사라지지도 않는다).
+        # 종료(또는 시작 실패) 때 우리가 띄운 태스크를 정리한다. 참조를 들고 있어 중간에 사라지지도 않는다.
         for task in background:
             task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
