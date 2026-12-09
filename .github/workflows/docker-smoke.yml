@@ -43,7 +43,8 @@ jobs:
       - name: Drops to PUID/PGID and can write to /data
         run: |
           data=$(mktemp -d)
+          # 소유권을 바꾸면 러너 사용자는 호스트에서 이 폴더를 읽을 수 없으므로 컨테이너 안에서 확인한다.
           out=$(docker run --rm -e PUID=1000 -e PGID=1000 -v "$data:/data" "$IMAGE" \
-            sh -c 'id -u && touch /data/probe')
-          test "$(echo "$out" | head -n1)" = "1000"
-          test "$(stat -c %u "$data/probe")" = "1000"
+            sh -c 'id -u && touch /data/probe && stat -c %u /data/probe')
+          test "$(echo "$out" | sed -n 1p)" = "1000"
+          test "$(echo "$out" | sed -n 2p)" = "1000"
