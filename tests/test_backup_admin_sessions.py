@@ -72,6 +72,33 @@ def test_restoring_a_backup_with_sessions_replaces_devices(admin_client_with_pro
     assert {d["device_id"] for d in auth.list_remembered_devices()} == saved
 
 
+def test_restoring_with_null_sessions_keeps_devices_but_empty_list_clears_them(admin_client_with_profile_data):
+    """GIVEN 기억된 기기가 있는 상태와 백업 JSON"""
+    client = admin_client_with_profile_data["client"]
+    before = {d["device_id"] for d in auth.list_remembered_devices()}
+    backup = client.get("/api/backup").json()
+
+    """WHEN remembered_devices가 null인 백업을 복원하면 THEN 기기는 유지되고 복원 건수는 0이다"""
+    response = client.post("/api/restore", json={**backup, "remembered_devices": None})
+    assert response.status_code == 200
+    assert response.json()["remembered_devices_count"] == 0
+    assert {d["device_id"] for d in auth.list_remembered_devices()} == before
+
+    """WHEN 빈 목록([])으로 직접 적은 백업을 복원하면 THEN 기존 기기가 모두 지워진다(의도된 교체 동작)"""
+    response = client.post("/api/restore", json={**backup, "remembered_devices": []})
+    assert response.status_code == 200
+    assert auth.list_remembered_devices() == []
+
+
+def test_include_sessions_query_is_validated(admin_client_with_profile_data):
+    """GIVEN 로그인한 관리자"""
+    client = admin_client_with_profile_data["client"]
+
+    """THEN include_sessions=false는 세션을 빼고, 불리언이 아닌 값은 422로 거절한다"""
+    assert "remembered_devices" not in client.get("/api/backup", params={"include_sessions": "false"}).json()
+    assert client.get("/api/backup", params={"include_sessions": "abc"}).status_code == 422
+
+
 def test_settings_panel_and_readme_warn_about_profile_tokens():
     """GIVEN 백업 화면과 README"""
     page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")

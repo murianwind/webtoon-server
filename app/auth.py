@@ -178,9 +178,8 @@ def remove_remembered_device(device_id: str) -> None:
 
 
 def export_remembered_devices() -> list[dict]:
-    """백업용 - 관리자 비밀번호(admin_auth)는 재시작마다 새로 만드는 설계라 절대
-    백업에 포함하지 않지만, 기억된 기기 목록은 포함한다 - 같은 배포를 DB만 복구하는
-    상황이라면 관리자 본인이 다시 로그인하지 않아도 되게 해준다."""
+    """백업용(`GET /api/backup?include_sessions=true`일 때만 쓰인다). 기억된 기기 ID는 관리자 로그인 세션 쿠키 값이라
+    기본 백업에는 넣지 않는다. 관리자 비밀번호(admin_auth)는 재시작마다 새로 만드는 설계라 어느 경우에도 포함하지 않는다."""
     init_schema()
     with db.db_connection() as conn:
         rows = conn.execute(
