@@ -10,6 +10,7 @@
 등록 순서와 무관하게 절대 교체 대상이 되지 않는다.
 """
 
+import hashlib
 import os
 import sqlite3
 from datetime import datetime
@@ -19,6 +20,35 @@ from . import db
 MAX_DEVICES_PER_PROFILE = 2
 PROFILE_DEVICE_COOKIE_NAME = "webtoon_profile_device"
 PROFILE_DEVICE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365  # 접속마다 이 값으로 다시 연장(롤링)
+
+
+_HASH_PREFIX = "sha256:"
+
+
+def hash_device_id(cookie_value: str) -> str:
+    """쿠키 값(기기 ID 원본)을 DB/백업에 저장하는 식별자로 바꾼다. 쿠키 값은 길고 무작위라 해시만 저장해도 비교에는
+    충분하고, 백업 파일이 유출돼도 해시로는 쿠키를 만들 수 없다. 원본(token_urlsafe)에는 ':'가 없어 접두사로 구분된다."""
+    return _HASH_PREFIX + hashlib.sha256(cookie_value.encode("utf-8")).hexdigest()
+
+
+def _as_stored_id(device_id: str) -> str:
+    """이미 해시된 값은 그대로, 원본(옛 백업·옛 DB)이면 해시한다. 같은 값을 두 번 해시하지 않기 위한 정규화."""
+    return device_id if device_id.startswith(_HASH_PREFIX) else hash_device_id(device_id)
+
+
+def _migrate_plain_ids(conn) -> None:
+    """예전 버전이 원본으로 저장한 기기 ID를 해시로 바꾼다(여러 번 실행해도 안전). 가족 쿠키는 그대로 유효하다.
+    같은 해시 행이 이미 있어 기본키가 겹치면(비정상 데이터) 원본 행을 지워서 시작이 막히지 않게 한다."""
+    for table in ("profile_devices", "profile_device_requests"):
+        rows = conn.execute(
+            f"SELECT profile_id, device_id FROM {table} WHERE device_id NOT LIKE ?", (_HASH_PREFIX + "%",)
+        ).fetchall()
+        for profile_id, device_id in rows:
+            conn.execute(
+                f"UPDATE OR IGNORE {table} SET device_id = ? WHERE profile_id = ? AND device_id = ?",
+                (hash_device_id(device_id), profile_id, device_id),
+            )
+        conn.execute(f"DELETE FROM {table} WHERE device_id NOT LIKE ?", (_HASH_PREFIX + "%",))
 
 
 def init_schema() -> None:
@@ -48,6 +78,7 @@ def init_schema() -> None:
             )
             """
         )
+        _migrate_plain_ids(conn)
         conn.commit()
     finally:
         conn.close()
@@ -66,26 +97,32 @@ def is_device_registered(profile_id: str, device_id: str | None) -> bool:
         return False
     with db.db_connection() as conn:
         row = conn.execute(
-            "SELECT 1 FROM profile_devices WHERE profile_id = ? AND device_id = ?", (profile_id, device_id)
+            "SELECT 1 FROM profile_devices WHERE profile_id = ? AND device_id = ?",
+            (profile_id, hash_device_id(device_id)),
         ).fetchone()
     return row is not None
 
 
-def register_device(profile_id: str, device_id: str, label: str) -> None:
+def _insert_device(profile_id: str, stored_id: str, label: str) -> None:
     now = datetime.utcnow().isoformat()
     with db.db_connection() as conn:
         conn.execute(
             "INSERT INTO profile_devices (profile_id, device_id, label, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
-            (profile_id, device_id, label, now, now),
+            (profile_id, stored_id, label, now, now),
         )
         conn.commit()
+
+
+def register_device(profile_id: str, device_id: str, label: str) -> None:
+    """device_id는 쿠키 값(원본)이다 - 저장은 해시로 한다."""
+    _insert_device(profile_id, hash_device_id(device_id), label)
 
 
 def touch_device(profile_id: str, device_id: str) -> None:
     with db.db_connection() as conn:
         conn.execute(
             "UPDATE profile_devices SET last_seen_at = ? WHERE profile_id = ? AND device_id = ?",
-            (datetime.utcnow().isoformat(), profile_id, device_id),
+            (datetime.utcnow().isoformat(), profile_id, hash_device_id(device_id)),
         )
         conn.commit()
 
@@ -118,29 +155,35 @@ def _remove_oldest_device(profile_id: str) -> None:
 def create_pending_request(profile_id: str, device_id: str, label: str) -> None:
     """이미 같은 (프로필, 기기) 대기 요청이 있으면 그대로 두고 새로 안 만든다 - 요청
     화면을 닫았다가 같은 기기로 다시 들어와도 중복 요청이 안 쌓이게."""
+    stored_id = hash_device_id(device_id)
     with db.db_connection() as conn:
         existing = conn.execute(
             "SELECT 1 FROM profile_device_requests WHERE profile_id = ? AND device_id = ?",
-            (profile_id, device_id),
+            (profile_id, stored_id),
         ).fetchone()
         if existing:
             return
         conn.execute(
             "INSERT INTO profile_device_requests (profile_id, device_id, label, requested_at) VALUES (?, ?, ?, ?)",
-            (profile_id, device_id, label, datetime.utcnow().isoformat()),
+            (profile_id, stored_id, label, datetime.utcnow().isoformat()),
         )
         conn.commit()
 
 
-def get_pending_request(profile_id: str, device_id: str | None) -> dict | None:
-    if not device_id:
-        return None
+def _pending_row(profile_id: str, stored_id: str) -> dict | None:
     with db.db_connection() as conn:
         row = conn.execute(
             "SELECT label, requested_at FROM profile_device_requests WHERE profile_id = ? AND device_id = ?",
-            (profile_id, device_id),
+            (profile_id, stored_id),
         ).fetchone()
-    return {"device_id": device_id, "label": row[0], "requested_at": row[1]} if row else None
+    return {"device_id": stored_id, "label": row[0], "requested_at": row[1]} if row else None
+
+
+def get_pending_request(profile_id: str, device_id: str | None) -> dict | None:
+    """device_id는 쿠키 값(원본)이다. 반환되는 device_id는 저장된 식별자(해시)다."""
+    if not device_id:
+        return None
+    return _pending_row(profile_id, hash_device_id(device_id))
 
 
 def list_pending_requests(profile_id: str) -> list[dict]:
@@ -165,14 +208,14 @@ def reject_request(profile_id: str, device_id: str) -> None:
 
 
 def approve_request(profile_id: str, device_id: str) -> None:
-    """이미 2대가 등록되어 있으면 가장 오래(안 쓴) 기기를 먼저 지우고, 새 기기를
+    """device_id는 대기 목록(list_pending_requests)이 준 저장 식별자(해시)다. 이미 2대가 등록되어 있으면 가장 오래(안 쓴) 기기를 먼저 지우고, 새 기기를
     등록한 뒤 대기 요청을 정리한다."""
-    pending = get_pending_request(profile_id, device_id)
+    pending = _pending_row(profile_id, device_id)
     if pending is None:
         return
     if count_devices(profile_id) >= MAX_DEVICES_PER_PROFILE:
         _remove_oldest_device(profile_id)
-    register_device(profile_id, device_id, pending["label"])
+    _insert_device(profile_id, device_id, pending["label"])
     with db.db_connection() as conn:
         conn.execute(
             "DELETE FROM profile_device_requests WHERE profile_id = ? AND device_id = ?", (profile_id, device_id)
@@ -189,13 +232,8 @@ def delete_all_data_for_profile(profile_id: str) -> None:
 
 
 def export_all() -> dict:
-    """백업용 - 등록된 기기 + 대기중인 승인 요청을 전부 내보낸다.
-
-    이건 "같은 배포를 DB만 복구"하는 상황(재설치, DB 파일 손상 등)에서만 의미가
-    있다 - device_id는 브라우저에 심어진 쿠키 값이라, 다른 서버/다른 브라우저로
-    복원하면 이 값과 실제로 일치하는 쿠키가 없어서 그냥 남는 기록이 된다. 그래도
-    같은 배포를 복구하는 흔한 경우에는, 이미 승인받은 가족들이 다시 승인 절차를
-    거치지 않아도 되게 해준다."""
+    """백업용 - 등록된 기기 + 대기중인 승인 요청을 전부 내보낸다. device_id는 쿠키 값의 해시라 파일이 유출돼도 쿠키로 쓸 수
+    없고, 같은 배포를 DB만 복구하면 가족 브라우저의 기존 쿠키가 그대로 같은 해시로 이어져 재승인이 필요 없다."""
     init_schema()
     with db.db_connection() as conn:
         device_rows = conn.execute(
@@ -220,7 +258,7 @@ def export_all() -> dict:
 
 
 def import_all(device_rows: list, request_rows: list, conn=None) -> int:
-    """기존 기기 등록/대기요청을 전부 지우고 백업 내용으로 교체한다. 반환값은
+    """기존 기기 등록/대기요청을 전부 지우고 백업 내용으로 교체한다(옛 백업의 원본 ID는 해시로 바꿔 저장). 반환값은
     복원된 기기 등록 건수."""
     if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
         init_schema()
@@ -237,7 +275,10 @@ def import_all(device_rows: list, request_rows: list, conn=None) -> int:
                 INSERT INTO profile_devices (profile_id, device_id, label, created_at, last_seen_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (row["profile_id"], row["device_id"], row["label"], row["created_at"], row["last_seen_at"]),
+                (
+                    row["profile_id"], _as_stored_id(row["device_id"]), row["label"],
+                    row["created_at"], row["last_seen_at"],
+                ),
             )
             count += 1
         for row in request_rows:
@@ -248,6 +289,6 @@ def import_all(device_rows: list, request_rows: list, conn=None) -> int:
                 INSERT INTO profile_device_requests (profile_id, device_id, label, requested_at)
                 VALUES (?, ?, ?, ?)
                 """,
-                (row["profile_id"], row["device_id"], row["label"], row["requested_at"]),
+                (row["profile_id"], _as_stored_id(row["device_id"]), row["label"], row["requested_at"]),
             )
     return count

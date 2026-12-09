@@ -55,9 +55,7 @@ def export_backup(include_sessions: bool = False):
         "profile_settings": profile_settings.export_all(),
         "profile_time_windows": profile_time_restrictions.export_all(),
         "access_requests": access_requests.export_all(),
-        # device_id는 브라우저 쿠키 값이라 "같은 배포를 DB만 복구"할 때만 의미가
-        # 있다(다른 서버로 옮기면 그냥 남는 기록이 됨) - 그래도 그 흔한 경우엔
-        # 이미 승인받은 가족들이 다시 승인 절차를 안 거쳐도 되게 해준다.
+        # 프로필 기기 ID는 쿠키 값의 해시라 파일이 유출돼도 쿠키로 쓸 수 없고, 복원 후에도 가족은 재승인이 필요 없다.
         "profile_devices": profile_devices_data["profile_devices"],
         "profile_device_requests": profile_devices_data["profile_device_requests"],
     }
