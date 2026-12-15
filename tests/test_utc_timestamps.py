@@ -76,3 +76,26 @@ def test_admin_device_registration_does_not_use_deprecated_utcnow(library):
     device = next(d for d in auth.list_remembered_devices() if d["device_id"] == device_id)
     assert datetime.fromisoformat(device["created_at"]).tzinfo is None
     assert datetime.fromisoformat(device["last_seen_at"]).tzinfo is None
+
+
+def test_lockout_lifts_exactly_after_lockout_seconds_regardless_of_tz(library, seoul_tz, monkeypatch):
+    """GIVEN 서버 시간대가 Asia/Seoul이고, 한 IP가 잠금 한도만큼 비밀번호를 틀렸을 때"""
+    monkeypatch.setattr(auth, "_failed_attempts", {})
+    auth.init_schema()
+    password = auth.ensure_admin_password_exists()
+    clock = {"now": 1_800_000_000.0}
+    monkeypatch.setattr(auth.time, "time", lambda: clock["now"])
+    for _ in range(auth.MAX_FAILED_ATTEMPTS):
+        assert auth.verify_admin_password("틀린-비밀번호", client_key="4.4.4.4") is False
+
+    """WHEN 잠금 시간이 끝나기 1초 전에 맞는 비밀번호를 넣으면"""
+    clock["now"] += auth.LOCKOUT_SECONDS - 1
+
+    """THEN 아직 잠겨 있어 거절된다"""
+    assert auth.verify_admin_password(password, client_key="4.4.4.4") is False
+
+    """WHEN 잠금 시간이 지난 직후에 맞는 비밀번호를 넣으면"""
+    clock["now"] += 2
+
+    """THEN 시간대 때문에 몇 시간씩 더 잠겨 있지 않고 바로 통과한다"""
+    assert auth.verify_admin_password(password, client_key="4.4.4.4") is True
