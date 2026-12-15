@@ -11,7 +11,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 
 DB_PATH = os.environ.get("DB_PATH", "/data/progress.db")
 
@@ -23,8 +23,10 @@ _EXCLUDED_SERIES_SETTING_KEY = "excluded_series"
 _LATER_SERIES_SETTING_KEY = "later_series"
 
 
-def _utc_now_iso() -> str:
-    return datetime.utcnow().isoformat()
+def utc_now_iso() -> str:
+    """DB에 저장할 현재 시각. 기존에 저장된 값과 같은 형식(시간대 표시 없는 UTC ISO 문자열)을 유지한다.
+    폐기 예정인 `datetime.utcnow()` 대신 시간대가 있는 UTC 시각을 만든 뒤 표시만 뗀다."""
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
 def init_schema() -> None:
@@ -126,7 +128,7 @@ def set_progress(series_id: str, chapter_id: str, chapter_index: int, page_index
                 page_index = excluded.page_index,
                 updated_at = excluded.updated_at
             """,
-            (series_id, chapter_id, chapter_index, page_index, _utc_now_iso()),
+            (series_id, chapter_id, chapter_index, page_index, utc_now_iso()),
         )
         conn.commit()
 
@@ -272,7 +274,7 @@ def set_cached_overlap(next_chapter_id: str, prev_chapter_id: str, skip_pages: i
                 skip_pages = excluded.skip_pages,
                 computed_at = excluded.computed_at
             """,
-            (next_chapter_id, prev_chapter_id, skip_pages, _utc_now_iso()),
+            (next_chapter_id, prev_chapter_id, skip_pages, utc_now_iso()),
         )
         conn.commit()
 
@@ -333,7 +335,7 @@ def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_ro
                     chapter_id,
                     int(row.get("chapter_index", 0)),
                     int(row.get("page_index", 0)),
-                    row.get("updated_at") or _utc_now_iso(),
+                    row.get("updated_at") or utc_now_iso(),
                 ),
             )
             progress_count += 1

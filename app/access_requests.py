@@ -7,7 +7,6 @@
 
 import os
 import sqlite3
-from datetime import datetime
 
 from . import db
 
@@ -49,7 +48,7 @@ def create_request(profile_id: str, series_id: str) -> None:
             return
         conn.execute(
             "INSERT INTO access_requests (profile_id, series_id, status, requested_at) VALUES (?, ?, ?, ?)",
-            (profile_id, series_id, STATUS_PENDING, datetime.utcnow().isoformat()),
+            (profile_id, series_id, STATUS_PENDING, db.utc_now_iso()),
         )
         conn.commit()
 
@@ -82,7 +81,7 @@ def reject_request(profile_id: str, series_id: str) -> None:
             VALUES (?, ?, ?, ?)
             ON CONFLICT (profile_id, series_id) DO UPDATE SET status = excluded.status
             """,
-            (profile_id, series_id, STATUS_REJECTED, datetime.utcnow().isoformat()),
+            (profile_id, series_id, STATUS_REJECTED, db.utc_now_iso()),
         )
         conn.commit()
 

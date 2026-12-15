@@ -11,7 +11,6 @@
 import os
 import secrets
 import sqlite3
-from datetime import datetime
 
 from . import db
 
@@ -62,7 +61,7 @@ NO_AGE_RATING = "__no_rating__"
 def create_profile(name: str) -> dict:
     profile_id = secrets.token_hex(6)
     token = secrets.token_urlsafe(24)
-    now = datetime.utcnow().isoformat()
+    now = db.utc_now_iso()
     with db.db_connection() as conn:
         conn.execute(
             "INSERT INTO profiles (id, name, token, created_at) VALUES (?, ?, ?, ?)",

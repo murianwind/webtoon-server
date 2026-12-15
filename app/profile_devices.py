@@ -13,7 +13,6 @@
 import hashlib
 import os
 import sqlite3
-from datetime import datetime
 
 from . import db
 
@@ -104,7 +103,7 @@ def is_device_registered(profile_id: str, device_id: str | None) -> bool:
 
 
 def _insert_device(profile_id: str, stored_id: str, label: str) -> None:
-    now = datetime.utcnow().isoformat()
+    now = db.utc_now_iso()
     with db.db_connection() as conn:
         conn.execute(
             "INSERT INTO profile_devices (profile_id, device_id, label, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
@@ -122,7 +121,7 @@ def touch_device(profile_id: str, device_id: str) -> None:
     with db.db_connection() as conn:
         conn.execute(
             "UPDATE profile_devices SET last_seen_at = ? WHERE profile_id = ? AND device_id = ?",
-            (datetime.utcnow().isoformat(), profile_id, hash_device_id(device_id)),
+            (db.utc_now_iso(), profile_id, hash_device_id(device_id)),
         )
         conn.commit()
 
@@ -165,7 +164,7 @@ def create_pending_request(profile_id: str, device_id: str, label: str) -> None:
             return
         conn.execute(
             "INSERT INTO profile_device_requests (profile_id, device_id, label, requested_at) VALUES (?, ?, ?, ?)",
-            (profile_id, stored_id, label, datetime.utcnow().isoformat()),
+            (profile_id, stored_id, label, db.utc_now_iso()),
         )
         conn.commit()
 
