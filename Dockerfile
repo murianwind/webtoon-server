@@ -18,6 +18,6 @@ ENV STATIC_DIR=/app/static
 
 EXPOSE 8000
 
-# PUID/PGID 환경변수로 비특권 실행을 선택할 수 있다(미지정 시 root + 경고). docker-entrypoint.sh 참고.
+# 기본은 비특권 실행이다(PUID/PGID 미지정 시 1000:1000). RUN_AS_ROOT=true면 root로 실행한다. docker-entrypoint.sh 참고.
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
