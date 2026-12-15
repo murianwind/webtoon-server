@@ -3,6 +3,8 @@ app/auth.py(관리자 비밀번호 + 기억된 기기) 회귀 테스트. db.py�
 쓰므로, 기존 progress/settings 관련 어떤 테스트에도 영향을 주지 않는다.
 """
 
+import time
+
 from app import auth
 
 
@@ -77,7 +79,7 @@ def test_expired_failed_attempts_are_purged_for_every_client(library, monkeypatc
     """GIVEN 여러 IP가 한 번씩 틀리고 잠금 시간이 지나 다시 오지 않는 상태(IP를 바꿔가며 찍어보는 시도 포함)"""
     auth.init_schema()
     password = auth.ensure_admin_password_exists()
-    now = auth.datetime.utcnow().timestamp()
+    now = time.time()
     expired = now - auth.LOCKOUT_SECONDS - 1
     monkeypatch.setattr(
         auth,
@@ -96,7 +98,7 @@ def test_lockout_still_applies_after_purging(library, monkeypatch):
     """GIVEN 한 IP가 방금 잠금 한도만큼 틀렸고, 다른 IP의 오래된 기록이 있을 때"""
     auth.init_schema()
     password = auth.ensure_admin_password_exists()
-    now = auth.datetime.utcnow().timestamp()
+    now = time.time()
     monkeypatch.setattr(
         auth,
         "_failed_attempts",

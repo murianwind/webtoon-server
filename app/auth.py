@@ -14,7 +14,7 @@ import logging
 import os
 import secrets
 import sqlite3
-from datetime import datetime
+import time
 
 from . import db
 
@@ -119,7 +119,7 @@ def verify_admin_password(password: str, client_key: str) -> bool:
     client_key는 잠금 판단 단위(보통 접속 IP)다. 짧은 시간에 너무 많이 틀리면 무조건
     실패로 처리해서, 무작위로 계속 찍어보는 시도를 막는다.
     """
-    now = datetime.utcnow().timestamp()
+    now = time.time()
     _purge_expired_attempts(now)
     attempts = _failed_attempts.get(client_key, [])
     if len(attempts) >= MAX_FAILED_ATTEMPTS:
@@ -141,7 +141,7 @@ def verify_admin_password(password: str, client_key: str) -> bool:
 def create_remembered_device(label: str) -> str:
     """비밀번호 확인에 성공한 기기를 기억해두고, 쿠키에 넣을 device_id를 반환한다."""
     device_id = secrets.token_urlsafe(24)
-    now = datetime.utcnow().isoformat()
+    now = db.utc_now_iso()
     with db.db_connection() as conn:
         conn.execute(
             "INSERT INTO remembered_devices (device_id, label, created_at, last_seen_at) VALUES (?, ?, ?, ?)",
@@ -164,7 +164,7 @@ def touch_device(device_id: str) -> None:
     with db.db_connection() as conn:
         conn.execute(
             "UPDATE remembered_devices SET last_seen_at = ? WHERE device_id = ?",
-            (datetime.utcnow().isoformat(), device_id),
+            (db.utc_now_iso(), device_id),
         )
         conn.commit()
 

@@ -7,7 +7,7 @@
 import json
 import logging
 import sqlite3
-from datetime import date, datetime
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -40,7 +40,7 @@ def export_backup(include_sessions: bool = False):
     profile_devices_data = profile_devices.export_all()
     payload = {
         "version": services.BACKUP_VERSION,
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": db.utc_now_iso(),
         "progress": data["progress"],
         "app_settings": data["app_settings"],
         "read_chapters": data["read_chapters"],

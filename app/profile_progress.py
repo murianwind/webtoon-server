@@ -10,7 +10,6 @@ db.py의 progress/read_chapters 관련 함수들과 구조가 비슷하지만(�
 
 import os
 import sqlite3
-from datetime import datetime
 
 from . import db
 
@@ -75,7 +74,7 @@ def set_progress(profile_id: str, series_id: str, chapter_id: str, chapter_index
                 page_index = excluded.page_index,
                 updated_at = excluded.updated_at
             """,
-            (profile_id, series_id, chapter_id, chapter_index, page_index, datetime.utcnow().isoformat()),
+            (profile_id, series_id, chapter_id, chapter_index, page_index, db.utc_now_iso()),
         )
         conn.commit()
 
