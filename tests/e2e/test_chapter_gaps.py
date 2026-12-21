@@ -112,7 +112,8 @@ def test_reaching_a_temporary_end_while_images_load_does_not_finish_the_chapter(
     page.route(f"**{last_page}", lambda route: held.append(route))
     saves = []
     page.on("request", lambda r: saves.append(r.post_data_json) if r.method == "PUT" and "/progress" in r.url else None)
-    page.goto(url(2))
+    # 붙잡은 이미지가 load 이벤트를 막을 수 있으니 DOM 준비까지만 기다린다
+    page.goto(url(2), wait_until="domcontentloaded")
     expect(page.locator(f'#pages img[data-chapter="{chapters[2]["id"]}"]').first).to_be_visible()
 
     """WHEN 높이가 정해지지 않은 임시 문서 끝까지 스크롤하면"""
