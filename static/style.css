@@ -1104,6 +1104,11 @@ a {
   font-weight: 600;
 }
 
+/* 회차 번호가 건너뛰어 스크롤로 이어지지 않는 회차(예: 185 다음 303). 눌러서 여는 건 그대로 된다. */
+.sidebar-row.detached {
+  opacity: 0.45;
+}
+
 .sidebar-row-label {
   flex: 1;
   overflow: hidden;
