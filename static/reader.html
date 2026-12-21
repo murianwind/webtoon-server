@@ -222,6 +222,14 @@ function chapterIndexById(id) {
   return seriesData.chapters.findIndex((c) => c.id === id);
 }
 
+// 스크롤로 이어 읽을 다음 회차. 마지막 회차이거나 회차 번호가 건너뛴 곳(서버가 준 segment가 다름)이면 null -
+// 예를 들어 185 다음이 303이면 185에서 멈춘다. 사이드바에서 303을 직접 고르는 건 막지 않는다.
+function continuousNextChapter(id) {
+  const idx = chapterIndexById(id);
+  const next = idx >= 0 ? seriesData.chapters[idx + 1] : null;
+  return next && next.segment === seriesData.chapters[idx].segment ? next : null;
+}
+
 // ---------------------------------------------------------------------
 // 리더 화면 설정: 회차별 전체 화면 + 연속 스크롤
 // ---------------------------------------------------------------------
@@ -938,7 +946,7 @@ function scheduleSaveProgress() {
   }, 1200);
 }
 
-// 마지막 회차에는 다음 회차 진입 이벤트가 없으므로, 실제 문서의 끝에
+// 마지막 회차(또는 회차 번호가 건너뛰기 직전 회차)에는 다음 회차 진입 이벤트가 없으므로, 실제 문서의 끝에
 // 도달했을 때 마지막 이미지까지 읽은 것으로 한 번 더 확정한다.
 // 기존 IntersectionObserver 기반 페이지 판정은 그대로 유지하고,
 // 문서 끝에서만 누락 가능성을 보완한다.
@@ -950,30 +958,29 @@ function confirmLastChapterAtDocumentEnd() {
     endOfDocumentCheckQueued = false;
 
     if (!seriesData || !currentChapterId) return;
-    if (currentChapterId !== seriesData.chapters[seriesData.chapters.length - 1]?.id) return;
+    const endChapter = chapterById(currentChapterId);
+    if (!endChapter || continuousNextChapter(endChapter.id)) return;
 
     const bottomGap = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
     if (bottomGap > 24) return;
+    // 이미지가 아직 로드 중이면 높이가 정해지지 않은 임시 문서 끝이다 - 여기서 완독으로 확정하지 않는다
+    if (!allPageImagesSettled()) return;
 
-    const lastChapter = seriesData.chapters[seriesData.chapters.length - 1];
-    const lastImage = pagesEl.querySelector(`img[data-chapter="${CSS.escape(lastChapter.id)}"]:last-of-type`);
+    const lastImage = pagesEl.querySelector(`img[data-chapter="${CSS.escape(endChapter.id)}"]:last-of-type`);
     if (!lastImage) return;
 
     const lastPageIndex = parseInt(lastImage.dataset.page, 10);
     if (!Number.isFinite(lastPageIndex)) return;
 
-    const changed = currentChapterId !== lastChapter.id || currentPageIndex !== lastPageIndex;
-    currentChapterId = lastChapter.id;
-    currentPageIndex = lastPageIndex;
-    if (changed) {
-      const ch = chapterById(currentChapterId);
-      chapterTitleEl.textContent = ch ? `${seriesData.title} · ${ch.label}` : seriesData.title;
+    if (currentPageIndex !== lastPageIndex) {
+      currentPageIndex = lastPageIndex;
+      chapterTitleEl.textContent = `${seriesData.title} · ${endChapter.label}`;
       highlightSidebar();
       updateUrlState(currentChapterId, currentPageIndex);
     }
 
-    // 마지막 회차의 마지막 페이지에 도달한 순간에는 debounce를 기다리지 않고
-    // 즉시 저장한다. 서버의 기존 마지막 회차 read_chapters 판정은 그대로 사용한다.
+    // 마지막 페이지에 도달한 순간에는 debounce를 기다리지 않고 즉시 저장한다.
+    // 완독(read_chapters) 판정은 서버가 한다(마지막 회차와 건너뛰기 직전 회차).
     saveProgressNow({ keepalive: true });
   });
 }
@@ -1001,8 +1008,7 @@ function prefetchImages(urls) {
 }
 
 async function prefetchNextChapter(afterChapterId) {
-  const idx = chapterIndexById(afterChapterId);
-  const next = idx >= 0 ? seriesData.chapters[idx + 1] : null;
+  const next = continuousNextChapter(afterChapterId);
   if (!next || prefetchedChapterIds.has(next.id)) return;
   prefetchedChapterIds.add(next.id);
 
@@ -1115,13 +1121,13 @@ async function appendChapter(chapter, { scrollToPage = null, skipPages = 0, know
     revealPages();
   }
 
-  const idx = chapterIndexById(chapter.id);
-  const hasNext = idx >= 0 && idx < seriesData.chapters.length - 1;
+  const hasNext = continuousNextChapter(chapter.id) !== null;
   if (hasNext && lastImg) {
     loadMoreObserver.observe(lastImg);
     prefetchNextChapter(chapter.id); // 지금 화가 화면에 붙는 즉시 다음 화 앞부분을 미리 받아둠
   } else if (!hasNext) {
-    appendEndCard();
+    const isLastChapter = chapterIndexById(chapter.id) === seriesData.chapters.length - 1;
+    appendEndCard(isLastChapter ? "마지막 화입니다" : "이어지는 회차가 아직 없습니다");
   }
 }
 
@@ -1129,8 +1135,7 @@ async function loadNextChapter() {
   if (isLoadingNext) return;
   const last = loadedChapters[loadedChapters.length - 1];
   if (!last) return;
-  const idx = chapterIndexById(last.id);
-  const next = idx >= 0 ? seriesData.chapters[idx + 1] : null;
+  const next = continuousNextChapter(last.id);
   if (!next) return;
   isLoadingNext = true;
   try {
@@ -1151,12 +1156,12 @@ async function loadNextChapter() {
   }
 }
 
-function appendEndCard() {
+function appendEndCard(message) {
   const el = document.createElement("div");
   el.className = "next-chapter";
   el.innerHTML = `
     <a class="next-card" href="${withProfilePrefix("/")}">
-      <span class="eyebrow">마지막 화입니다</span>
+      <span class="eyebrow">${message}</span>
       <span class="next-title">웹툰 목록으로 →</span>
     </a>
   `;
@@ -1191,11 +1196,14 @@ function highlightSidebar() {
   // 다만 지금 이 세션에서 스크롤로 이미 지나온 회차(currentChapterId보다 앞)는 서버에
   // 아직 저장 안 됐어도 즉시 "읽음"으로 같이 쳐줘서, 새로고침 없이도 실시간으로 맞게 보인다.
   const currentIdx = chapterIndexById(currentChapterId);
+  const currentSegment = currentIdx >= 0 ? seriesData.chapters[currentIdx].segment : 0;
   for (const row of sidebarListEl.querySelectorAll(".sidebar-row")) {
     const idx = parseInt(row.dataset.idx, 10);
     const ch = seriesData.chapters[idx];
     const isCurrent = row.dataset.chapterId === currentChapterId;
     row.classList.toggle("active", isCurrent);
+    // 회차 번호가 건너뛰어 지금 읽는 회차에서 스크롤로 닿지 않는 회차는 연한 색. 눌러서 여는 건 그대로 된다.
+    row.classList.toggle("detached", Boolean(ch) && ch.segment > currentSegment);
 
     const statusEl = row.querySelector(".sidebar-row-status");
     // "지금 보고 있는 회차"라는 정보가 "예전에 읽었는지"보다 우선한다 - 이미 읽었던

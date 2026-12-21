@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from .. import access_control, catalog, covers, db, profiles as profiles_module, scan, series_lists, services
+from .. import access_control, catalog, chapter_gaps, covers, db, profiles as profiles_module, scan, series_lists, services
 
 router = APIRouter()
 
@@ -58,7 +58,12 @@ def list_series(request: Request):
             # 사이드바에도 "읽는 중"으로 표시되는데, 카드만 "안 읽은 첫 회차"를 적으면 어긋난다 - 예를 들어
             # 8화까지 갔다가 7화로 돌아와 읽는 중이면(7화는 이미 읽음 기록에 있음) 안 읽은 첫 회차는 8화다.
             # 전부 읽음 처리된 웹툰의 회차를 다시 열어 읽는 중일 때도 같은 규칙으로 그 회차가 적힌다.
-            current = reading or next(chapter for chapter in chapters if chapter["id"] not in read_ids)
+            # 회차 번호가 건너뛰기 직전 회차를 다 읽고 멈춘 경우도 같은 이유로 그 회차를 적는다(눌렀을 때 그 회차가 열림).
+            current = (
+                reading
+                or services.stopped_at_gap_chapter(chapters, prog)
+                or next(chapter for chapter in chapters if chapter["id"] not in read_ids)
+            )
             current_label = services.chapter_number_part(current["label"])
             last_label = services.chapter_number_part(chapters[-1]["label"])
             progress_display = f"{current_label}/{last_label}"
@@ -169,12 +174,14 @@ async def continue_reading(series_id: str, request: Request):
     if prog:
         idx = next((i for i, ch in enumerate(series["chapters"]) if ch["id"] == prog["chapter_id"]), None)
         if idx is not None:
-            has_next = idx + 1 < len(series["chapters"])
+            # 회차 번호가 건너뛴 곳(chapter_gaps)에서는 다음 회차로 넘어가지 않는다 - 마지막 화처럼 그 회차에 머문다
+            has_next = chapter_gaps.continues_after(series["chapters"], idx)
             finished = prog["page_index"] >= db.PAGE_FINISHED_SENTINEL
-            if finished and has_next:
+            resume_idx = services.resume_chapter_index(series["chapters"], prog)
+            if resume_idx != idx:
                 # 끝까지 읽은 회차는 다음 회차로 넘어가면 되니 그 파일을 열 필요가 없다. 이 회차가 읽은 회차로
                 # 아카이빙 등으로 옮겨졌는데 재스캔 전이라 파일이 없어도 시리즈가 열린다.
-                return {"chapter_id": series["chapters"][idx + 1]["id"], "page_index": 0}
+                return {"chapter_id": series["chapters"][resume_idx]["id"], "page_index": 0}
             # zip을 열어 페이지 수를 세는 건 네트워크 드라이브(원드라이브 등)에서 캐시가
             # 안 되어 있으면 느릴 수 있는 블로킹 작업이다. run_platform_io로 넘겨서,
             # 이 플랫폼이 네트워크 드라이브면 격리된 전용 스레드풀로 보내(로컬 작업까지
@@ -186,8 +193,8 @@ async def continue_reading(series_id: str, request: Request):
                 # 눌러도 아무 일도 안 일어나므로, 그 회차를 그대로 가리켜서 리더가 "파일이 없다"고 알리게 한다.
                 return {"chapter_id": prog["chapter_id"], "page_index": 0 if finished else prog["page_index"]}
             # 저장된 page_index가 실제 페이지 수 이상이면 "이 회차는 다 읽음" 신호 ->
-            # 다음 화가 있으면 그쪽으로, 없으면(마지막 화) 마지막 페이지로 보정
-            if prog["page_index"] >= page_count and idx + 1 < len(series["chapters"]):
+            # 이어지는 다음 화가 있으면 그쪽으로, 없으면(마지막 화, 회차 번호가 건너뛰기 직전 회차) 마지막 페이지로 보정
+            if prog["page_index"] >= page_count and has_next:
                 next_chapter = series["chapters"][idx + 1]
                 return {"chapter_id": next_chapter["id"], "page_index": 0}
             clamped_page = min(prog["page_index"], max(page_count - 1, 0))
@@ -218,11 +225,10 @@ async def save_progress(series_id: str, body: ProgressIn, request: Request):
     # (지금 보고 있는 회차 자체는 "읽는 중"이지 "읽음"이 아니므로 제외)
     access_control.mark_chapters_read(profile, series_id, [ch["id"] for ch in chapters[:idx]])
 
-    is_last_chapter = idx == len(chapters) - 1
-    if is_last_chapter:
-        # 마지막 화는 무한스크롤로 "다음 화에 진입"하는 신호가 절대 발생하지 않아서,
-        # 그것만 보고 있으면 아무리 끝까지 읽어도 영원히 "읽는 중"에 머무르게 된다.
-        # 그래서 마지막 화에 한해서는, 실제로 마지막 페이지까지 도달했으면 그 자체를
+    if not chapter_gaps.continues_after(chapters, idx):
+        # 마지막 화(또는 회차 번호가 건너뛰기 직전 회차)는 무한스크롤로 "다음 화에 진입"하는 신호가 절대
+        # 발생하지 않아서, 그것만 보고 있으면 아무리 끝까지 읽어도 영원히 "읽는 중"에 머무르게 된다.
+        # 그래서 이런 회차에 한해서는, 실제로 마지막 페이지까지 도달했으면 그 자체를
         # 완독으로 인정한다. (run_platform_io 이유는 continue_reading과 동일)
         page_count = len(await services.run_platform_io(series["platform"], scan.list_zip_image_names, chapters[idx]["path"]))
         if page_count > 0 and body.page_index >= page_count - 1:
@@ -311,7 +317,8 @@ def list_chapters(series_id: str, request: Request):
     reading_id = reading["id"] if reading else None
 
     chapters_out = []
-    for chapter in chapters:
+    # segment: 스크롤로 이어 읽을 수 있는 구간 번호. 화면은 지금 읽는 회차보다 뒤 구간을 연한 색으로 보여준다.
+    for chapter, segment in zip(chapters, chapter_gaps.segment_numbers(chapters)):
         is_reading = chapter["id"] == reading_id
         # "지금 보고 있는 회차"라는 정보가 "예전에 읽었는지"보다 더 구체적이고 우선한다 -
         # 사이드바에서 이미 읽었던 회차로 다시 돌아가서 보면(예: 10화까지 읽다가 2화를
@@ -326,6 +333,7 @@ def list_chapters(series_id: str, request: Request):
                 "sort_key": chapter["sort_key"],
                 "read": is_read,
                 "reading": is_reading,
+                "segment": segment,
             }
         )
 
@@ -334,6 +342,8 @@ def list_chapters(series_id: str, request: Request):
         "platform": series["platform"],
         "title": series["title"],
         "chapters": chapters_out,
+        # 시리즈를 열면 열리는 회차(continue와 같은 판단). 목록 사이드바는 이 회차 구간보다 뒤를 연한 색으로 보여준다.
+        "resume_chapter_id": chapters[services.resume_chapter_index(chapters, prog)]["id"] if chapters else None,
     }
 
 

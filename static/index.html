@@ -1754,10 +1754,13 @@ async function openChapterSidebar(series) {
   }
 
   chapterSidebarList.innerHTML = "";
+  const anchorSegment = resumeSegment(data);
   // 오름차순 그대로 (최신화가 맨 아래로) - 리더 화면 사이드바와 동일한 순서
   for (const ch of data.chapters) {
     const row = document.createElement("div");
     row.className = "sidebar-row";
+    // 회차 번호가 건너뛰어 지금 읽는 위치에서 스크롤로 닿지 않는 회차는 리더 사이드바와 같이 연한 색
+    row.classList.toggle("detached", ch.segment > anchorSegment);
     row.dataset.chapterId = ch.id;
     row.title = "클릭하면 읽음/안읽음이 바뀝니다";
     renderChapterRowStatus(row, ch);
@@ -1766,6 +1769,13 @@ async function openChapterSidebar(series) {
   }
 
   positionChapterSidebarList(data.chapters);
+}
+
+// 연한 색 표시의 기준 구간: 시리즈를 열면 열리는 회차(서버가 준 resume_chapter_id)의 구간.
+// 리더 사이드바는 지금 보고 있는 회차를 기준으로 같은 규칙을 쓴다.
+function resumeSegment(data) {
+  const anchor = data.chapters.find((ch) => ch.id === data.resume_chapter_id);
+  return anchor ? anchor.segment : 0;
 }
 
 function renderChapterRowStatus(row, ch) {
