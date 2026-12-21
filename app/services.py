@@ -115,6 +115,16 @@ def reading_chapter(chapters: list, prog: dict | None) -> dict | None:
     return chapters[index]
 
 
+def resume_chapter_index(chapters: list, prog: dict | None) -> int:
+    """시리즈를 열었을 때(continue) 열릴 회차의 위치. 진행률이 없으면 첫 회차, 끝까지 읽은 회차는 이어지는 다음
+    회차가 있으면 그 회차, 없으면(마지막 화, 회차 번호가 건너뛰기 직전 회차) 그 회차 자신이다."""
+    index = resolve_read_index(chapters, prog)
+    if index < 0:
+        return 0
+    finished = prog["page_index"] >= db.PAGE_FINISHED_SENTINEL
+    return index + 1 if finished and chapter_gaps.continues_after(chapters, index) else index
+
+
 def stopped_at_gap_chapter(chapters: list, prog: dict | None) -> dict | None:
     """회차 번호가 건너뛰기 직전 회차(chapter_gaps)를 끝까지 읽고 멈춘 상태면 그 회차를 돌려준다. 아니면 None.
 

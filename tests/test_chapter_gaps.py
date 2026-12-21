@@ -159,3 +159,31 @@ def test_list_card_shows_the_chapter_that_opens_after_stopping_at_a_gap(client, 
 
     """THEN 카드에는 눌렀을 때 열리는 3화가 적힌다(안 읽은 첫 회차인 7화가 아니라)"""
     assert card["progress_display"] == "3화/7화"
+
+
+def test_chapter_list_points_at_the_chapter_that_opens_next(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 7화(뒤 구간)를 읽은 뒤 3화(구간 끝)를 다시 끝까지 읽은 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+    client.put(f"/api/series/{sid}/progress", json={"chapter_id": chapters[3]["id"], "page_index": 2})
+    client.put(f"/api/series/{sid}/progress", json={"chapter_id": chapters[2]["id"], "page_index": 2})
+
+    """WHEN 회차 목록을 조회하면"""
+    data = client.get(f"/api/series/{sid}/chapters").json()
+
+    """THEN 이어보기로 열리는 회차는 7화가 아니라 3화다(목록 사이드바의 연한 색 기준)"""
+    assert data["resume_chapter_id"] == chapters[2]["id"]
+    assert client.get(f"/api/series/{sid}/continue").json()["chapter_id"] == chapters[2]["id"]
+
+
+def test_chapter_list_resume_moves_to_the_next_connected_chapter(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 2화를 끝까지 읽어 3화로 넘어갈 차례인 상태와, 아무것도 안 읽은 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+
+    """THEN 안 읽었으면 1화, 2화를 완독 처리했으면 3화를 가리킨다"""
+    assert client.get(f"/api/series/{sid}/chapters").json()["resume_chapter_id"] == chapters[0]["id"]
+    client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapters[1]["id"]})
+    assert client.get(f"/api/series/{sid}/chapters").json()["resume_chapter_id"] == chapters[2]["id"]

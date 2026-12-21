@@ -1754,7 +1754,7 @@ async function openChapterSidebar(series) {
   }
 
   chapterSidebarList.innerHTML = "";
-  const anchorSegment = readingAnchorSegment(data.chapters);
+  const anchorSegment = resumeSegment(data);
   // 오름차순 그대로 (최신화가 맨 아래로) - 리더 화면 사이드바와 동일한 순서
   for (const ch of data.chapters) {
     const row = document.createElement("div");
@@ -1771,10 +1771,10 @@ async function openChapterSidebar(series) {
   positionChapterSidebarList(data.chapters);
 }
 
-// 연한 색 표시의 기준 구간: 읽는 중인 회차, 없으면 마지막으로 읽은 회차, 그것도 없으면 첫 회차의 구간.
+// 연한 색 표시의 기준 구간: 시리즈를 열면 열리는 회차(서버가 준 resume_chapter_id)의 구간.
 // 리더 사이드바는 지금 보고 있는 회차를 기준으로 같은 규칙을 쓴다.
-function readingAnchorSegment(chapters) {
-  const anchor = chapters.find((ch) => ch.reading) || chapters.findLast((ch) => ch.read) || chapters[0];
+function resumeSegment(data) {
+  const anchor = data.chapters.find((ch) => ch.id === data.resume_chapter_id);
   return anchor ? anchor.segment : 0;
 }
 

@@ -177,10 +177,11 @@ async def continue_reading(series_id: str, request: Request):
             # 회차 번호가 건너뛴 곳(chapter_gaps)에서는 다음 회차로 넘어가지 않는다 - 마지막 화처럼 그 회차에 머문다
             has_next = chapter_gaps.continues_after(series["chapters"], idx)
             finished = prog["page_index"] >= db.PAGE_FINISHED_SENTINEL
-            if finished and has_next:
+            resume_idx = services.resume_chapter_index(series["chapters"], prog)
+            if resume_idx != idx:
                 # 끝까지 읽은 회차는 다음 회차로 넘어가면 되니 그 파일을 열 필요가 없다. 이 회차가 읽은 회차로
                 # 아카이빙 등으로 옮겨졌는데 재스캔 전이라 파일이 없어도 시리즈가 열린다.
-                return {"chapter_id": series["chapters"][idx + 1]["id"], "page_index": 0}
+                return {"chapter_id": series["chapters"][resume_idx]["id"], "page_index": 0}
             # zip을 열어 페이지 수를 세는 건 네트워크 드라이브(원드라이브 등)에서 캐시가
             # 안 되어 있으면 느릴 수 있는 블로킹 작업이다. run_platform_io로 넘겨서,
             # 이 플랫폼이 네트워크 드라이브면 격리된 전용 스레드풀로 보내(로컬 작업까지
@@ -341,6 +342,8 @@ def list_chapters(series_id: str, request: Request):
         "platform": series["platform"],
         "title": series["title"],
         "chapters": chapters_out,
+        # 시리즈를 열면 열리는 회차(continue와 같은 판단). 목록 사이드바는 이 회차 구간보다 뒤를 연한 색으로 보여준다.
+        "resume_chapter_id": chapters[services.resume_chapter_index(chapters, prog)]["id"] if chapters else None,
     }
 
 

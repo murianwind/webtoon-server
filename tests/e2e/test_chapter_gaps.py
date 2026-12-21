@@ -102,3 +102,60 @@ def test_list_sidebar_dims_chapters_after_the_gap(gap_site, page: Page):
     expect(rows.nth(3)).to_have_class("sidebar-row detached")
     for i in range(3):
         assert "detached" not in (rows.nth(i).get_attribute("class") or "")
+
+
+def test_reaching_a_temporary_end_while_images_load_does_not_finish_the_chapter(gap_site, page: Page):
+    """GIVEN 1-2-3-7 웹툰의 3화(구간 끝)를 연 리더에서, 3화 마지막 페이지 이미지가 아직 오지 않는 상태"""
+    _, chapters, url = gap_site
+    last_page = f"/api/chapters/{chapters[2]['id']}/pages/1"
+    held = []
+    page.route(f"**{last_page}", lambda route: held.append(route))
+    saves = []
+    page.on("request", lambda r: saves.append(r.post_data_json) if r.method == "PUT" and "/progress" in r.url else None)
+    page.goto(url(2))
+    expect(page.locator(f'#pages img[data-chapter="{chapters[2]["id"]}"]').first).to_be_visible()
+
+    """WHEN 높이가 정해지지 않은 임시 문서 끝까지 스크롤하면"""
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(800)
+
+    """THEN 마지막 페이지로 저장(완독 처리)하지 않는다"""
+    assert all(body.get("page_index") != 1 for body in saves)
+    for route in held:
+        route.continue_()
+
+
+def test_list_sidebar_follows_the_chapter_that_opens_next(gap_site, page: Page):
+    """GIVEN 1-2-3-7 웹툰에서 7화를 읽은 뒤 3화를 다시 끝까지 읽은 상태"""
+    site, chapters, _ = gap_site
+    series_id = httpx.get(f"{site}/api/series").json()[0]["id"]
+    httpx.put(f"{site}/api/series/{series_id}/progress", json={"chapter_id": chapters[3]["id"], "page_index": 1})
+    httpx.put(f"{site}/api/series/{series_id}/progress", json={"chapter_id": chapters[2]["id"], "page_index": 1})
+    page.goto(site)
+
+    """WHEN 회차 목록 사이드바를 열면"""
+    page.locator(".card", has_text=TITLE).locator(".chapter-list-toggle").click()
+    rows = page.locator("#chapterSidebarList .sidebar-row")
+    expect(rows.first).to_be_visible()
+
+    """THEN 이어보기로 열리는 3화 기준으로 7화가 연한 색이다"""
+    expect(rows.nth(3)).to_have_class("sidebar-row detached")
+
+
+def test_reader_continues_once_the_gap_is_filled(gap_site, library, page: Page):
+    """GIVEN 1-2-3-7 웹툰에 빈 회차 4~6이 채워지고 재스캔된 상태"""
+    site, chapters, _ = gap_site
+    folder = library / "카카오" / TITLE
+    for n in (4, 5, 6):
+        make_chapter_zip(str(folder / f"{n:04d}_{n}화.zip"), page_count=2)
+    httpx.post(f"{site}/api/rescan", timeout=30)
+    series_id = httpx.get(f"{site}/api/series").json()[0]["id"]
+    refreshed = httpx.get(f"{site}/api/series/{series_id}/chapters").json()["chapters"]
+    page.goto(f"{site}/reader.html?series={series_id}&chapter={refreshed[2]['id']}&page=0")
+    expect(page.locator(f'#pages img[data-chapter="{refreshed[2]["id"]}"]').first).to_be_visible()
+
+    """WHEN 3화 끝까지 스크롤하면"""
+    _scroll_to_end(page)
+
+    """THEN 4화가 이어 붙는다"""
+    expect(page.locator(f'#pages img[data-chapter="{refreshed[3]["id"]}"]').first).to_be_attached()

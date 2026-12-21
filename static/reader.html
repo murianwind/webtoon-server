@@ -963,6 +963,8 @@ function confirmLastChapterAtDocumentEnd() {
 
     const bottomGap = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
     if (bottomGap > 24) return;
+    // 이미지가 아직 로드 중이면 높이가 정해지지 않은 임시 문서 끝이다 - 여기서 완독으로 확정하지 않는다
+    if (!allPageImagesSettled()) return;
 
     const lastImage = pagesEl.querySelector(`img[data-chapter="${CSS.escape(endChapter.id)}"]:last-of-type`);
     if (!lastImage) return;
