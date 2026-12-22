@@ -88,3 +88,16 @@ def test_profile_notifications_are_spawned_with_a_reference(library, monkeypatch
 
     """THEN 디스코드 알림은 spawn_background로 띄운다"""
     assert recorded_spawns.count("send") == 2
+
+
+def test_cover_precompute_after_folder_refresh_is_spawned_with_a_reference(client, library, recorded_spawns):
+    """GIVEN 디스크에 있는 시리즈 폴더"""
+    make_chapter_zip(str(library / "naver" / "가웹툰" / "001.zip"))
+    client.post("/api/rescan")
+    recorded_spawns.clear()
+
+    """WHEN 그 폴더를 다시 읽어 들이면"""
+    asyncio.run(services.refresh_series_folder("naver", "가웹툰"))
+
+    """THEN 커버 사전 생성도 spawn_background로 띄운다"""
+    assert "_run_precompute" in recorded_spawns
