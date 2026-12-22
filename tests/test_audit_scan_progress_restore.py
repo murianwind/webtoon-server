@@ -106,6 +106,32 @@ def test_folder_listing_error_prevents_pruning(client, library, monkeypatch):
     assert _titles(client) == ["가웹툰", "나웹툰"]
 
 
+def test_an_always_unreadable_folder_still_lets_deleted_series_be_pruned(client, library, monkeypatch):
+    """GIVEN 시리즈 셋이 스캔됐고 그중 하나는 늘 목록을 못 읽는 폴더('묶음') 아래에 있는 상황"""
+    make_chapter_zip(str(library / "naver" / "가웹툰" / "001.zip"))
+    make_chapter_zip(str(library / "naver" / "다웹툰" / "001.zip"))
+    make_chapter_zip(str(library / "naver" / "묶음" / "나웹툰" / "001.zip"))
+    client.post("/api/rescan")
+    real_walk = os.walk
+
+    def walk_with_error(top, onerror=None, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(top, onerror=onerror, **kwargs):
+            if "묶음" in dirnames:
+                dirnames.remove("묶음")
+                if onerror is not None:
+                    onerror(PermissionError(13, "Permission denied", os.path.join(dirpath, "묶음")))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(scan.os, "walk", walk_with_error)
+
+    """WHEN 다른 시리즈 하나(다웹툰)를 지우고 다시 스캔하면"""
+    shutil.rmtree(str(library / "naver" / "다웹툰"))
+    client.post("/api/rescan")
+
+    """THEN 지운 시리즈는 정리되고, 못 읽은 폴더 아래 시리즈는 그대로 남는다"""
+    assert _titles(client) == ["가웹툰", "나웹툰"]
+
+
 # ── #53 지워진 플랫폼 ─────────────────────────────────────────────────────
 
 
@@ -179,6 +205,26 @@ def test_legacy_progress_is_still_migrated_once(client, library):
     assert db.get_read_chapter_ids(series_id) == {chapters[0]["id"]}
 
 
+def test_unread_state_survives_backup_and_restore(client, library):
+    """GIVEN 3화만 읽음이었다가 3화를 안 읽음으로 돌려 읽음 기록이 비어 있는 시리즈(이어보기는 3화 0페이지)"""
+    for name in ("001.zip", "002.zip", "003.zip"):
+        make_chapter_zip(str(library / "naver" / "가웹툰" / name))
+    client.post("/api/rescan")
+    series_id = client.get("/api/series").json()[0]["id"]
+    chapters = _chapters(client, series_id)
+    client.post(f"/api/series/{series_id}/chapters/{chapters[2]['id']}/toggle-read")
+    client.get("/api/series")
+    client.post(f"/api/series/{series_id}/chapters/{chapters[2]['id']}/toggle-read")
+
+    """WHEN 백업을 받아 복원한 뒤 목록을 열면"""
+    backup = client.get("/api/backup").json()
+    assert client.post("/api/restore", json=backup).status_code == 200
+    client.get("/api/series")
+
+    """THEN 1·2화는 계속 안 읽음이다(옮김 표시가 백업과 함께 돌아와 옛 진행률 옮기기가 다시 돌지 않는다)"""
+    assert [c["read"] for c in _chapters(client, series_id)] == [False, False, False]
+
+
 # ── #47 / #48 / #49 겹침 캐시 ────────────────────────────────────────────
 
 
@@ -223,33 +269,69 @@ def test_cached_overlap_is_ignored_when_the_previous_chapter_changes(client, lib
 
 
 def test_precompute_uses_platform_io_and_gives_up_on_a_stalled_platform(library, monkeypatch):
-    """GIVEN 네트워크 드라이브로 지정한 플랫폼에 회차 전환이 여러 개 있고, 계산 하나가 멈추는 상황"""
+    """GIVEN 네트워크 드라이브로 지정한 플랫폼에 회차 전환이 셋 있고, 첫 전환만 늘 제한 시간을 넘기는 상황"""
     monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
     for name in ("001.zip", "002.zip", "003.zip", "004.zip"):
         make_chapter_zip(str(library / "원드라이브" / "느린웹툰" / name))
     # 스캔 뒤 자동 사전계산이 먼저 돌지 않도록 서버를 띄우지 않고 카탈로그만 채운다
     for _, series_entry, chapters_map in scan.iter_platform_series_streaming("원드라이브"):
         catalog.add_series(series_entry, chapters_map)
+    chapters = next(iter(catalog.get_series_map().values()))["chapters"]
+    pairs = list(zip(chapters, chapters[1:]))
     used_platforms = []
     real_run = services.run_platform_io
+    running = []
+    max_running = []
 
     async def tracking_run(platform, func, *args):
         used_platforms.append(platform)
         return await real_run(platform, func, *args)
 
+    def compute(prev, nxt):
+        running.append(1)
+        max_running.append(len(running))
+        try:
+            if prev == pairs[0][0]["path"]:
+                time.sleep(0.5)  # 늘 제한 시간(0.2초)을 넘기는 전환
+            return 0
+        finally:
+            running.pop()
+
     monkeypatch.setattr(services, "run_platform_io", tracking_run)
     monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.2)
-    monkeypatch.setattr(overlap, "compute_overlap_pages", lambda prev, nxt: time.sleep(1) or 0)
+    monkeypatch.setattr(overlap, "compute_overlap_pages", compute)
 
-    """WHEN 사전계산을 돌리면"""
-    started = time.monotonic()
+    def cached():
+        return [db.get_cached_overlap(b["id"], a["id"]) for a, b in pairs]
+
+    """WHEN 사전계산을 한 번 돌리면"""
     asyncio.run(overlap.precompute_overlaps())
 
-    """THEN 그 플랫폼의 파일 작업은 전용 풀(run_platform_io)로 가고, 제한 시간을 넘긴 뒤 나머지는 건너뛰며 아무것도 캐시하지 않는다"""
+    """THEN 파일 작업은 플랫폼 전용 풀(run_platform_io)로 가고, 제한 시간을 넘긴 뒤 그 플랫폼의 나머지는 이번에 건너뛰어 아무것도 캐시하지 않는다"""
     assert used_platforms == ["원드라이브"]
-    assert time.monotonic() - started < 1.0
-    series = next(iter(catalog.get_series_map().values()))
-    assert all(db.get_cached_overlap(b["id"], a["id"]) is None for a, b in zip(series["chapters"], series["chapters"][1:]))
+    assert cached() == [None, None, None]
+
+    """AND 제한 시간을 넘긴 작업이 실제로 끝나기 전에 다음 계산을 시작하지 않는다(동시에 하나만)"""
+    assert max(max_running) == 1
+
+    """WHEN 다시 돌리면 THEN 제한 시간을 넘겼던 전환은 건너뛰고 뒤 전환들이 계산된다"""
+    asyncio.run(overlap.precompute_overlaps())
+    assert cached() == [None, 0, 0]
+
+
+def test_local_platform_overlap_has_no_time_limit(library, monkeypatch):
+    """GIVEN 로컬 플랫폼(네트워크 드라이브 아님)의 느린 계산"""
+    make_chapter_zip(str(library / "naver" / "느린웹툰" / "001.zip"))
+    make_chapter_zip(str(library / "naver" / "느린웹툰" / "002.zip"))
+    for _, series_entry, chapters_map in scan.iter_platform_series_streaming("naver"):
+        catalog.add_series(series_entry, chapters_map)
+    monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.05)
+    monkeypatch.setattr(overlap, "compute_overlap_pages", lambda prev, nxt: time.sleep(0.2) or 1)
+
+    """WHEN 사전계산을 돌리면 THEN 제한 시간 없이 끝까지 기다려 결과를 캐시한다"""
+    asyncio.run(overlap.precompute_overlaps())
+    chapters = next(iter(catalog.get_series_map().values()))["chapters"]
+    assert db.get_cached_overlap(chapters[1]["id"], chapters[0]["id"]) == 1
 
 
 # ── #51 진행률 저장 ──────────────────────────────────────────────────────

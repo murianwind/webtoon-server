@@ -44,6 +44,7 @@ def export_backup(include_sessions: bool = False):
         "progress": data["progress"],
         "app_settings": data["app_settings"],
         "read_chapters": data["read_chapters"],
+        "legacy_progress_migrated": data["legacy_progress_migrated"],
         # PROFILES_ENABLED를 지금 껐다 켰다 하는 것과 무관하게, 프로필 관련 데이터는
         # 항상 백업에 포함한다 - 나중에 다시 켰을 때 프로필 링크(토큰)를 포함한 모든
         # 설정이 그대로 복원되어야 하기 때문이다.
@@ -86,6 +87,7 @@ class RestorePayload(BaseModel):
     progress: list[dict] | None = None
     app_settings: list[dict] | None = None
     read_chapters: list[dict] | None = None
+    legacy_progress_migrated: list[str] | None = None
     # None(키 없음)이면 현재 로그인된 기기들을 그대로 둔다. 지우면 복원한 관리자가 바로 로그아웃된다.
     remembered_devices: list[dict] | None = None
     profiles: list[dict] | None = None
@@ -122,7 +124,8 @@ async def import_backup(body: RestorePayload):
     try:
         with db.db_connection() as conn:
             progress_count, settings_count, read_count = db.import_backup_data(
-                body.progress, body.app_settings, body.read_chapters, conn=conn
+                body.progress, body.app_settings, body.read_chapters, conn=conn,
+                migrated_series_ids=body.legacy_progress_migrated,
             )
             remembered_devices_count = (
                 0

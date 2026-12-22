@@ -438,13 +438,31 @@ SERIES_READ_FAILED = object()
 
 
 class PlatformWalkIncomplete(Exception):
-    """플랫폼 폴더를 훑는 중 일부 폴더의 목록을 읽지 못했다. 찾은 시리즈는 모두 내놓은 뒤에 올라온다."""
+    """플랫폼 폴더를 훑는 중 일부 폴더의 목록을 읽지 못했다. 찾은 시리즈는 모두 내놓은 뒤에 올라온다.
 
-    def __init__(self, platform: str, errors: list[OSError]):
+    unreadable_refs: 읽지 못한 폴더의 위치(플랫폼 폴더 기준 상대 경로, series_ref와 같은 "/" 구분). 그 아래 시리즈만 지워졌는지
+    알 수 없고 나머지는 끝까지 훑었으므로, 호출하는 쪽은 이 아래만 남기고 나머지는 평소처럼 정리할 수 있다. 플랫폼 폴더
+    자체나 위치를 알 수 없는 오류가 있으면 None(아무것도 정리하면 안 된다)."""
+
+    def __init__(self, platform: str, platform_path: str, errors: list[OSError]):
         self.platform = platform
         self.errors = errors
+        self.unreadable_refs = _relative_refs(platform_path, errors)
         first = errors[0]
         super().__init__(f"'{platform}' 폴더 {len(errors)}곳을 읽지 못함 (예: {getattr(first, 'filename', '')}: {first.strerror or first})")
+
+
+def _relative_refs(platform_path: str, errors: list[OSError]) -> list[str] | None:
+    refs = []
+    for error in errors:
+        filename = getattr(error, "filename", None)
+        if not filename:
+            return None
+        ref = os.path.relpath(os.fspath(filename), platform_path).replace(os.sep, "/")
+        if ref == "." or ref.startswith(".."):
+            return None
+        refs.append(ref)
+    return refs
 
 
 def iter_platform_series_streaming(platform: str):
@@ -498,7 +516,7 @@ def iter_platform_series_streaming(platform: str):
             yield series_ref, None, None
     if walk_errors:
         # 다른 폴더는 모두 반영한 뒤에 알린다 - 호출하는 쪽은 이 스캔을 완주로 보지 않아 정리를 하지 않는다
-        raise PlatformWalkIncomplete(platform, walk_errors)
+        raise PlatformWalkIncomplete(platform, platform_path, walk_errors)
 
 
 # 회차 zip의 이미지 목록 캐시. 네트워크 드라이브(rclone 등)에서는 zip을 여는 것(중앙 디렉터리 읽기)

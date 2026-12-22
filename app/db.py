@@ -314,6 +314,7 @@ def export_backup_data() -> dict:
         ).fetchall()
         settings_rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
         read_rows = conn.execute("SELECT series_id, chapter_id FROM read_chapters").fetchall()
+        migrated_rows = conn.execute("SELECT series_id FROM legacy_progress_migrated").fetchall()
     return {
         "progress": [
             {
@@ -327,12 +328,22 @@ def export_backup_data() -> dict:
         ],
         "app_settings": [{"key": row[0], "value": row[1]} for row in settings_rows],
         "read_chapters": [{"series_id": row[0], "chapter_id": row[1]} for row in read_rows],
+        # 옛 진행률 옮기기를 이미 한 시리즈. 읽음 기록이 정상적으로 비어 있는 시리즈(회차를 전부 안 읽음으로 돌림)도
+        # 있어서 읽음 기록만으로는 다시 만들 수 없다 - 그대로 담아 두지 않으면 복원 뒤 옮기기가 다시 돌았다.
+        "legacy_progress_migrated": [row[0] for row in migrated_rows],
     }
 
 
-def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_rows: list | None = None, conn=None) -> tuple[int, int, int]:
+def import_backup_data(
+    progress_rows: list,
+    settings_rows: list,
+    read_chapter_rows: list | None = None,
+    conn=None,
+    migrated_series_ids: list | None = None,
+) -> tuple[int, int, int]:
     """기존 progress/app_settings/read_chapters를 전부 지우고 주어진 내용으로 교체.
     read_chapter_rows가 None이면(그 항목이 없는 옛 백업) read_chapters는 지우지 않고 그대로 둔다.
+    migrated_series_ids(옛 진행률 옮기기를 한 시리즈)가 None이면(그 항목이 없는 옛 백업) 읽음 기록 기준으로 다시 만든다.
     conn을 주면 그 연결에서 작업하고 커밋하지 않는다(다른 테이블 복원과 한 트랜잭션으로 묶기 위함).
     반환값은 (저장된 progress 건수, 저장된 settings 건수, 저장된 read_chapters 건수)."""
     keep_read_chapters = read_chapter_rows is None
@@ -387,9 +398,14 @@ def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_ro
             )
             read_count += 1
 
-        # 옮김 표시는 복원한 읽음 기록 기준으로 다시 만든다 - 옛 백업(읽음 기록 없이 단일 커서만 있는 진행률)을 복원하면
-        # 그 시리즈들은 다시 한 번 옮겨져야 한다.
+        # 옮김 표시는 백업에 있으면 그대로, 없으면(이 항목이 생기기 전 백업) 복원한 읽음 기록 기준으로 다시 만든다 -
+        # 옛 백업(읽음 기록 없이 단일 커서만 있는 진행률)을 복원하면 그 시리즈들은 다시 한 번 옮겨져야 한다.
         conn.execute("DELETE FROM legacy_progress_migrated")
+        if migrated_series_ids is not None:
+            conn.executemany(
+                "INSERT OR IGNORE INTO legacy_progress_migrated (series_id) VALUES (?)",
+                [(series_id,) for series_id in migrated_series_ids if isinstance(series_id, str) and series_id],
+            )
         _mark_series_with_read_chapters_migrated(conn)
 
     return progress_count, settings_count, read_count

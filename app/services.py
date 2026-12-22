@@ -251,8 +251,16 @@ async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
                 )
                 break
             except scan.PlatformWalkIncomplete as e:
-                # 찾은 시리즈는 모두 반영됐지만 못 읽은 폴더가 있다 - 그 아래 시리즈가 지워진 것으로 정리되지 않게 완주로 보지 않는다
-                log.warning(f"{e} - 이번 스캔은 정리(목록에서 빼기)를 하지 않습니다. 폴더 권한·마운트 상태를 확인하세요")
+                # 찾은 시리즈는 모두 반영됐지만 못 읽은 폴더가 있다. 그 폴더 아래의 기존 시리즈·폴더 목록만 남기고 나머지는 평소처럼
+                # 정리한다(lost+found처럼 늘 못 읽는 폴더가 하나 있어도 지운 시리즈가 정리되게). 위치를 모르면 정리하지 않는다.
+                if e.unreadable_refs is None:
+                    log.warning(f"{e} - 이번 스캔은 정리(목록에서 빼기)를 하지 않습니다. 폴더 권한·마운트 상태를 확인하세요")
+                    break
+                kept_refs = catalog.folder_refs_under(platform, e.unreadable_refs)
+                seen_refs.update(kept_refs)
+                seen_ids.update(scan.make_id(platform, ref) for ref in kept_refs)
+                log.warning(f"{e} - 그 폴더 아래 기존 시리즈 {len(kept_refs)}개는 그대로 둡니다. 폴더 권한·마운트 상태를 확인하세요")
+                completed = True
                 break
             except Exception:
                 log.exception(f"'{platform}' 탐색 중 오류 발생 - 이번 스캔은 여기서 중단")
