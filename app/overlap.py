@@ -53,8 +53,8 @@ _SETTING_CHECK_BATCH_SIZE = 20
 
 _precompute_lock = asyncio.Lock()
 
-# 사전계산에서 제한 시간을 넘긴 회차 전환(이전 회차 ID, 다음 회차 ID). 다음 사전계산부터는 건너뛴다 - 늘 제한 시간을 넘는
-# 전환이 하나 있으면(아주 큰 이미지, 느린 NAS) 매번 거기서 멈춰 그 뒤 전환이 영영 미리 계산되지 않기 때문이다. 이 전환은
+# 사전계산에서 제한 시간을 넘긴 뒤 끝내 실패한 회차 전환(이전 회차 ID, 다음 회차 ID). 다음 사전계산부터는 건너뛴다 - 늘
+# 그렇게 되는 전환이 하나 있으면(읽을 수 없는 큰 파일, 멈춘 NAS) 매번 거기서 멈춰 그 뒤 전환이 영영 미리 계산되지 않는다. 이 전환은
 # 리더가 열 때 그 자리에서 계산된다. 서버를 다시 시작하면 비워진다(그때 다시 한 번 시도한다).
 _timed_out_pairs: set[tuple[str, str]] = set()
 
@@ -138,10 +138,11 @@ async def precompute_overlaps() -> None:
 
     파일 작업은 services.run_platform_io로 보낸다 - 네트워크 드라이브 플랫폼은 전용 스레드풀에서 돌아 로컬 작업을 막지
     않는다. 네트워크 드라이브 플랫폼의 계산 하나는 스캔과 같은 제한 시간(services.scan_timeout_for)까지만 기다린다(로컬은
-    제한 없음). 넘기면 그 전환을 기억해 다음부터 건너뛰고, 이번 사전계산에서는 마운트가 멈췄을 가능성이 커서 그 플랫폼의
-    나머지도 건너뛴다(리더가 열 때 그 자리에서 계산된다). 다만 기다리기를 그만둬도 스레드 안의 이미지 처리(OpenCV)는 계속
-    돌 수 있어서, 그 작업이 실제로 끝날 때까지는 다음 이미지 작업(다른 계산, 커버 생성)을 시작하지 않는다 - 네이티브
-    이미지 처리가 동시에 돌면 세그폴트가 날 수 있다(services._run_precompute 설명 참고).
+    제한 없음). 넘기면 이번 사전계산에서는 마운트가 멈췄을 가능성이 커서 그 플랫폼의 나머지를 건너뛴다(리더가 열 때 그
+    자리에서 계산된다). 다만 기다리기를 그만둬도 스레드 안의 이미지 처리(OpenCV)는 계속 돌 수 있어서, 그 작업이 실제로
+    끝날 때까지는 다음 이미지 작업(다른 계산, 커버 생성)을 시작하지 않는다 - 네이티브 이미지 처리가 동시에 돌면 세그폴트가
+    날 수 있다(services._run_precompute 설명 참고). 늦게라도 끝까지 계산됐으면 그 값을 저장하고, 끝내 실패했으면 그 전환을
+    기억해 다음 사전계산부터 건너뛴다.
     """
     from . import services  # services가 이 모듈을 불러오므로 실행 시점에 가져온다(순환 import 방지)
 
@@ -187,14 +188,18 @@ async def precompute_overlaps() -> None:
                 try:
                     skip_pages = await asyncio.wait_for(asyncio.shield(work), timeout=timeout)
                 except asyncio.TimeoutError:
-                    _timed_out_pairs.add((prev_chapter["id"], next_chapter["id"]))
                     stalled_platforms.add(platform)
                     log.warning(
-                        f"'{platform}' 겹침 계산 하나가 {timeout}초를 넘겨 이 전환은 다음부터 미리 계산하지 않고, 이번에는 이 "
-                        f"플랫폼의 나머지도 건너뜀(마운트 상태 확인 필요, 리더가 열 때 그 자리에서 계산됨): {next_chapter['id']}"
+                        f"'{platform}' 겹침 계산 하나가 {timeout}초를 넘겨 이번 사전계산에서는 이 플랫폼의 나머지를 건너뜀"
+                        f"(마운트 상태 확인 필요, 리더가 열 때 그 자리에서 계산됨): {next_chapter['id']}"
                     )
-                    # 이미 돌고 있는 이미지 처리가 끝날 때까지는 다음 이미지 작업을 시작하지 않는다(결과는 쓰지 않는다)
-                    await asyncio.gather(work, return_exceptions=True)
+                    # 이미 돌고 있는 이미지 처리가 끝날 때까지는 다음 이미지 작업을 시작하지 않는다
+                    (late_result,) = await asyncio.gather(work, return_exceptions=True)
+                    if isinstance(late_result, int):
+                        # 느렸지만 끝까지 계산됐다 - 저장하면 다음 사전계산의 대상에서 빠지고 리더도 다시 계산하지 않는다
+                        db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], late_result)
+                    else:
+                        _timed_out_pairs.add((prev_chapter["id"], next_chapter["id"]))  # 끝내 실패한 전환만 다음부터 건너뛴다
                     continue
                 if skip_pages is not None:  # 실패(None)는 캐시에 남기지 않는다 - 다음 사전계산이나 리더가 다시 계산
                     db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], skip_pages)
