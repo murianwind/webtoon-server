@@ -44,7 +44,7 @@ SERIES_SCAN_TIMEOUT_SECONDS = int(os.environ.get("SERIES_SCAN_TIMEOUT_SECONDS", 
 SLOW_PLATFORM_SCAN_TIMEOUT_SECONDS = int(os.environ.get("SLOW_PLATFORM_SCAN_TIMEOUT_SECONDS", "120"))
 
 
-def _scan_timeout_for(platform: str) -> int:
+def scan_timeout_for(platform: str) -> int:
     return SLOW_PLATFORM_SCAN_TIMEOUT_SECONDS if scan.is_slow_platform(platform) else SERIES_SCAN_TIMEOUT_SECONDS
 
 # SLOW_PLATFORMS(네트워크 드라이브)로 지정된 플랫폼의 파일 I/O는 이 전용 스레드풀로만
@@ -161,16 +161,20 @@ def migrate_legacy_progress_if_needed(series_id: str, chapters: list, prog: dict
     사용자의 데이터가 갑자기 전부 안읽음으로 보이면 안 되니, 최초 1회만 예전 커서를 기준으로
     read_chapters를 채워 넣어 자연스럽게 이어지게 한다.
     """
-    if not prog or db.get_read_chapter_ids(series_id):
-        return  # 진행률이 없거나 이미 새 방식으로 기록된 적 있으면 할 필요 없음
-    idx = resolve_read_index(chapters, prog)
-    if idx < 0:
+    # 시리즈마다 한 번만 한다. "읽음 기록이 비어 있는지"만 보면 나중에 회차를 전부 안 읽음으로 돌렸을 때 다시 실행돼서
+    # 안 읽은 앞 회차들이 읽음으로 바뀌었다 - 그래서 한 번 판단한 시리즈는 표시를 남긴다(db.legacy_progress_migrated).
+    if db.is_legacy_progress_migrated(series_id):
         return
-    if prog["page_index"] >= db.PAGE_FINISHED_SENTINEL:
-        ids_to_mark = [chapter["id"] for chapter in chapters[: idx + 1]]
-    else:
-        ids_to_mark = [chapter["id"] for chapter in chapters[:idx]]
-    db.mark_chapters_read(series_id, ids_to_mark)
+    if prog and not db.get_read_chapter_ids(series_id):
+        idx = resolve_read_index(chapters, prog)
+        if idx < 0:
+            return  # 가리키는 회차가 지금 목록에 없다 - 다시 나타나면 그때 옮길 수 있게 표시를 남기지 않는다
+        if prog["page_index"] >= db.PAGE_FINISHED_SENTINEL:
+            ids_to_mark = [chapter["id"] for chapter in chapters[: idx + 1]]
+        else:
+            ids_to_mark = [chapter["id"] for chapter in chapters[:idx]]
+        db.mark_chapters_read(series_id, ids_to_mark)
+    db.mark_legacy_progress_migrated(series_id)
 
 
 def log_scan_result(prefix: str, series_map: dict, chapters_map: dict, added: int | None = None, removed: int | None = None) -> None:
@@ -233,7 +237,7 @@ async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
         seen_ids = set()
         seen_refs = set()
         completed = False
-        item_timeout = _scan_timeout_for(platform)
+        item_timeout = scan_timeout_for(platform)
         while True:
             try:
                 item = await asyncio.wait_for(
@@ -246,6 +250,18 @@ async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
                     f"이번 스캔은 여기서 중단 (마운트 상태 확인 필요, 다음 재스캔에서 처음부터 재시도됨)"
                 )
                 break
+            except scan.PlatformWalkIncomplete as e:
+                # 찾은 시리즈는 모두 반영됐지만 못 읽은 폴더가 있다. 그 폴더 아래의 기존 시리즈·폴더 목록만 남기고 나머지는 평소처럼
+                # 정리한다(lost+found처럼 늘 못 읽는 폴더가 하나 있어도 지운 시리즈가 정리되게). 위치를 모르면 정리하지 않는다.
+                if e.unreadable_refs is None:
+                    log.warning(f"{e} - 이번 스캔은 정리(목록에서 빼기)를 하지 않습니다. 폴더 권한·마운트 상태를 확인하세요")
+                    break
+                kept_refs = catalog.folder_refs_under(platform, e.unreadable_refs)
+                seen_refs.update(kept_refs)
+                seen_ids.update(scan.make_id(platform, ref) for ref in kept_refs)
+                log.warning(f"{e} - 그 폴더 아래 기존 시리즈 {len(kept_refs)}개는 그대로 둡니다. 폴더 권한·마운트 상태를 확인하세요")
+                completed = True
+                break
             except Exception:
                 log.exception(f"'{platform}' 탐색 중 오류 발생 - 이번 스캔은 여기서 중단")
                 break
@@ -255,6 +271,10 @@ async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
             series_ref, series_entry, chapters_map = item
             seen_refs.add(series_ref)  # 이번 스캔에서 발견된 폴더 기록(완주 시 정리용)
             catalog.add_platform_folder_ref(platform, series_ref)  # 목록엔 추가만(교체 아님)
+            if series_entry is scan.SERIES_READ_FAILED:
+                # 폴더는 있는데 이번에 읽지 못했다 - 기존 항목을 그대로 두도록 정리 대상에서 뺀다
+                seen_ids.add(scan.make_id(platform, series_ref))
+                continue
             if series_entry:  # 실제로 스캔에 성공한 경우만 카탈로그에 반영(제외된 폴더도 포함됨 -
                 # "제외"는 이제 스캔 자체를 막는 게 아니라 excluded 플래그만 남기고, 관리자
                 # 메인 목록(list_series)에서 그 플래그를 보고 걸러내는 방식으로 바뀌었다)
@@ -273,10 +293,15 @@ async def _scan_platforms_impl(lane: str, platforms: list[str]) -> None:
 
 async def _run_lane(lane: str) -> None:
     """레인 하나의 스캔 한 번: 플랫폼 목록(폴더 이름)은 전부 다시 읽어 기록하고, 이 레인의 플랫폼만 훑는다."""
-    all_platforms = await asyncio.to_thread(scan.list_platforms_in_scan_order)
+    all_platforms, listing_complete = await asyncio.to_thread(scan.list_platforms_with_status)
     # 폴더 이름만 훑는 거라 거의 즉시 끝남 - 실제 시리즈 스캔이 끝나기 전에 먼저 기록해둬서,
     # 프론트엔드가 "이런 플랫폼이 있다"를 미리 보여줄 수 있게 한다(플랫폼 필터 탭 등). 범위와 상관없이 전체 목록이다.
     catalog.set_known_platforms(all_platforms)
+    # 지우거나 이름을 바꾼 플랫폼의 시리즈는 그 플랫폼을 다시 훑을 일이 없어 계속 남았다. 목록을 빠짐없이 읽었을 때만
+    # 정리한다. 목록이 통째로 비면(마운트가 잠깐 빠진 경우 등) 전부 지우는 대신 다음 스캔을 기다린다.
+    if listing_complete and all_platforms:
+        for platform in catalog.prune_missing_platforms(all_platforms):
+            log.info(f"라이브러리에 '{platform}' 플랫폼 폴더가 없어 그 시리즈를 목록에서 정리했습니다")
     await _scan_platforms_impl(lane, _filter_platforms(all_platforms, lane))
 
 
@@ -589,7 +614,7 @@ _cover_precompute_lock = asyncio.Lock()
 async def precompute_one_cover_with_timeout(series: dict) -> None:
     """폴더 재포함 등으로 시리즈 하나만 커버를 미리 만들 때 쓴다. create_task로 띄우는
     독립 작업이라 타임아웃 없이 멈춰버리면 그 스레드가 계속 남게 되므로 시간 제한을 둔다."""
-    timeout = _scan_timeout_for(series["platform"])
+    timeout = scan_timeout_for(series["platform"])
     try:
         await asyncio.wait_for(ensure_cover_cached(series), timeout=timeout)
     except asyncio.TimeoutError:
@@ -656,7 +681,7 @@ async def precompute_covers() -> None:
             return
         generated = 0
         for series in series_list:
-            timeout = _scan_timeout_for(series["platform"])
+            timeout = scan_timeout_for(series["platform"])
             try:
                 # 응답 없는 네트워크 파일 하나 때문에 이 작업 전체가 멈춰버리면 안 된다 -
                 # 멈추면 이 lock을 영원히 붙잡고 있게 되어, 그 다음부터는 재스캔을 아무리

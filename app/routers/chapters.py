@@ -100,7 +100,7 @@ async def chapter_overlap(chapter_id: str, request: Request):
     if not prev_chapter:
         return {"skip_pages": 0}
 
-    cached = db.get_cached_overlap(chapter_id)
+    cached = db.get_cached_overlap(chapter_id, prev_chapter["id"])
     if cached is not None:
         return {"skip_pages": cached}
 
@@ -108,10 +108,13 @@ async def chapter_overlap(chapter_id: str, request: Request):
     # 수 있어 격리된 스레드풀로 넘긴다.
     platform = series["platform"]
     async with _overlap_limiter():
-        cached = db.get_cached_overlap(chapter_id)  # 줄 서서 기다리는 동안 다른 요청이 이미 계산해 뒀을 수 있다
+        cached = db.get_cached_overlap(chapter_id, prev_chapter["id"])  # 줄 서서 기다리는 동안 다른 요청이 이미 계산해 뒀을 수 있다
         if cached is not None:
             return {"skip_pages": cached}
         skip_pages = await services.run_platform_io(platform, overlap.compute_overlap_pages, prev_chapter["path"], zip_path)
+        if skip_pages is None:
+            # 계산 자체가 실패했다(파일을 못 읽는 등). 이번에는 건너뛰지 않고 보여 주되, 캐시에 남기지 않아 다음에 다시 계산한다.
+            return {"skip_pages": 0}
         db.set_cached_overlap(chapter_id, prev_chapter["id"], skip_pages)
     if skip_pages > 0:
         log.info(f"회차 겹침 감지: {chapter_id} 앞부분 {skip_pages}페이지가 이전 화와 중복 (자동 건너뜀)")

@@ -137,6 +137,25 @@ def prune_platform_series(platform: str, keep_ids: set[str]) -> None:
         remove_series(sid)
 
 
+def folder_refs_under(platform: str, prefixes: list[str]) -> list[str]:
+    """이 플랫폼의 알려진 시리즈 폴더 중 prefixes(폴더 위치) 자체이거나 그 아래에 있는 것."""
+    return [
+        ref for ref in _state["folder_refs"].get(platform, [])
+        if any(ref == prefix or ref.startswith(prefix + "/") for prefix in prefixes)
+    ]
+
+
+def prune_missing_platforms(present_platforms: list[str]) -> list[str]:
+    """라이브러리에 더 이상 없는 플랫폼(폴더를 지웠거나 이름을 바꿈)의 시리즈와 폴더 목록을 정리하고, 정리한 플랫폼을
+    돌려준다. 플랫폼 목록을 빠짐없이 읽었을 때만 불러야 한다(못 읽은 플랫폼을 지워진 것으로 오판하지 않게)."""
+    known = {s["platform"] for s in _state["series"].values()} | set(_state["folder_refs"])
+    gone = sorted(known - set(present_platforms))
+    for platform in gone:
+        prune_platform_series(platform, set())
+        _state["folder_refs"].pop(platform, None)
+    return gone
+
+
 def get_all_folder_refs() -> list[tuple[str, str]]:
     """설정 패널의 "스캔 중/제외된 폴더" 목록용 - 마지막 스캔 때 이미 훑어둔 결과를
     그대로 재사용한다(요청마다 디스크를 다시 훑지 않기 위함)."""

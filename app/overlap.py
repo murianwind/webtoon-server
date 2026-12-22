@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import catalog, db
+from . import catalog, db, scan
 from .scan import list_zip_image_names
 
 log = logging.getLogger("webtoon-server")
@@ -53,6 +53,11 @@ _SETTING_CHECK_BATCH_SIZE = 20
 
 _precompute_lock = asyncio.Lock()
 
+# 사전계산에서 제한 시간을 넘긴 뒤 끝내 실패한 회차 전환(이전 회차 ID, 다음 회차 ID). 다음 사전계산부터는 건너뛴다 - 늘
+# 그렇게 되는 전환이 하나 있으면(읽을 수 없는 큰 파일, 멈춘 NAS) 매번 거기서 멈춰 그 뒤 전환이 영영 미리 계산되지 않는다. 이 전환은
+# 리더가 열 때 그 자리에서 계산된다. 서버를 다시 시작하면 비워진다(그때 다시 한 번 시도한다).
+_timed_out_pairs: set[tuple[str, str]] = set()
+
 
 def _stitch_gray_vertical(zip_path: str, image_names: list[str]):
     """zip 안의 이미지 여러 장을 세로로 이어붙여 흑백 numpy 배열로 반환."""
@@ -75,8 +80,9 @@ def _stitch_gray_vertical(zip_path: str, image_names: list[str]):
     return np.array(canvas)
 
 
-def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int:
-    """다음 화 zip 맨 앞부터 몇 장이 이전 화 zip 끝부분과 겹치는지 계산."""
+def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int | None:
+    """다음 화 zip 맨 앞부터 몇 장이 이전 화 zip 끝부분과 겹치는지 계산. 계산 자체가 실패하면(파일을 못 읽음 등) None -
+    "겹침 없음"(0)과 구분해서, 호출하는 쪽이 실패한 결과를 캐시에 영구히 남기지 않게 한다."""
     try:
         prev_names = list_zip_image_names(prev_zip_path)
         next_names = list_zip_image_names(next_zip_path)
@@ -120,8 +126,8 @@ def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int:
             matched_count = len(next_names) - 1
         return max(matched_count, 0)
     except Exception as e:
-        log.warning(f"회차 간 겹침 감지 실패, 건너뛰지 않음: {e}")
-        return 0
+        log.warning(f"회차 간 겹침 감지 실패, 건너뛰지 않음(다음에 다시 계산): {e}")
+        return None
 
 
 async def precompute_overlaps() -> None:
@@ -129,7 +135,17 @@ async def precompute_overlaps() -> None:
     재스캔 직후 호출되는 백그라운드 작업. 아직 계산된 적 없는 회차 전환(연속된 두 회차)만
     골라서 겹침을 미리 계산해 캐싱해둔다. 요청 처리를 막지 않도록 각 계산은 스레드로 돌리고,
     이미 실행 중이면 중복 실행하지 않는다.
+
+    파일 작업은 services.run_platform_io로 보낸다 - 네트워크 드라이브 플랫폼은 전용 스레드풀에서 돌아 로컬 작업을 막지
+    않는다. 네트워크 드라이브 플랫폼의 계산 하나는 스캔과 같은 제한 시간(services.scan_timeout_for)까지만 기다린다(로컬은
+    제한 없음). 넘기면 이번 사전계산에서는 마운트가 멈췄을 가능성이 커서 그 플랫폼의 나머지를 건너뛴다(리더가 열 때 그
+    자리에서 계산된다). 다만 기다리기를 그만둬도 스레드 안의 이미지 처리(OpenCV)는 계속 돌 수 있어서, 그 작업이 실제로
+    끝날 때까지는 다음 이미지 작업(다른 계산, 커버 생성)을 시작하지 않는다 - 네이티브 이미지 처리가 동시에 돌면 세그폴트가
+    날 수 있다(services._run_precompute 설명 참고). 늦게라도 끝까지 계산됐으면 그 값을 저장하고, 끝내 실패했으면 그 전환을
+    기억해 다음 사전계산부터 건너뛴다.
     """
+    from . import services  # services가 이 모듈을 불러오므로 실행 시점에 가져온다(순환 import 방지)
+
     if _precompute_lock.locked():
         return
     async with _precompute_lock:
@@ -137,9 +153,10 @@ async def precompute_overlaps() -> None:
         for series in catalog.get_series_map().values():
             chapters = series["chapters"]
             for i in range(1, len(chapters)):
-                next_chapter_id = chapters[i]["id"]
-                if db.get_cached_overlap(next_chapter_id) is None:
-                    pending.append((chapters[i - 1], chapters[i]))
+                if (chapters[i - 1]["id"], chapters[i]["id"]) in _timed_out_pairs:
+                    continue
+                if db.get_cached_overlap(chapters[i]["id"], chapters[i - 1]["id"]) is None:
+                    pending.append((series["platform"], chapters[i - 1], chapters[i]))
 
         if not pending:
             return
@@ -147,7 +164,8 @@ async def precompute_overlaps() -> None:
         log.info(f"회차 겹침 사전 계산 시작 - {len(pending)}건")
         computed = 0
         found_overlaps = 0
-        for prev_chapter, next_chapter in pending:
+        stalled_platforms: set[str] = set()
+        for platform, prev_chapter, next_chapter in pending:
             if computed % _SETTING_CHECK_BATCH_SIZE == 0 and not db.get_setting(
                 "overlap_precompute_enabled", "true"
             ) == "true":
@@ -156,17 +174,37 @@ async def precompute_overlaps() -> None:
                 # "아직 계산 안 됨" 상태로 남아 리더가 열 때 그 자리에서 계산된다.
                 log.info(f"회차 겹침 사전 계산 중단됨(설정 꺼짐) - {computed}/{len(pending)}건까지 처리")
                 return
+            if platform in stalled_platforms:
+                continue
             try:
                 log.info(
                     f"겹침 계산 중 ({computed + 1}/{len(pending)}): "
                     f"'{prev_chapter['label']}' -> '{next_chapter['label']}' (회차ID {next_chapter['id']})"
                 )
-                skip_pages = await asyncio.to_thread(
-                    compute_overlap_pages, prev_chapter["path"], next_chapter["path"]
+                timeout = services.scan_timeout_for(platform) if scan.is_slow_platform(platform) else None
+                work = asyncio.ensure_future(
+                    services.run_platform_io(platform, compute_overlap_pages, prev_chapter["path"], next_chapter["path"])
                 )
-                db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], skip_pages)
+                try:
+                    skip_pages = await asyncio.wait_for(asyncio.shield(work), timeout=timeout)
+                except asyncio.TimeoutError:
+                    stalled_platforms.add(platform)
+                    log.warning(
+                        f"'{platform}' 겹침 계산 하나가 {timeout}초를 넘겨 이번 사전계산에서는 이 플랫폼의 나머지를 건너뜀"
+                        f"(마운트 상태 확인 필요, 리더가 열 때 그 자리에서 계산됨): {next_chapter['id']}"
+                    )
+                    # 이미 돌고 있는 이미지 처리가 끝날 때까지는 다음 이미지 작업을 시작하지 않는다
+                    (late_result,) = await asyncio.gather(work, return_exceptions=True)
+                    if isinstance(late_result, int):
+                        # 느렸지만 끝까지 계산됐다 - 저장하면 다음 사전계산의 대상에서 빠지고 리더도 다시 계산하지 않는다
+                        db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], late_result)
+                    else:
+                        _timed_out_pairs.add((prev_chapter["id"], next_chapter["id"]))  # 끝내 실패한 전환만 다음부터 건너뛴다
+                    continue
+                if skip_pages is not None:  # 실패(None)는 캐시에 남기지 않는다 - 다음 사전계산이나 리더가 다시 계산
+                    db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], skip_pages)
                 computed += 1
-                if skip_pages > 0:
+                if skip_pages:
                     found_overlaps += 1
             except Exception:
                 log.exception(f"겹침 사전 계산 실패 (건너뛰고 계속): {next_chapter['id']}")
@@ -174,7 +212,7 @@ async def precompute_overlaps() -> None:
                 # 오래 걸리는 계산(수천 건)일수록 네이티브 라이브러리 쪽에 메모리가
                 # 조금씩 쌓일 위험이 커진다 - 주기적으로 강제 회수해서 그 위험을 줄인다.
                 # await로 한 박자 쉬어주는 것도 겸해서, 이 계산이 너무 오래 다른 요청을
-                # 굶기지 않게 한다(원래도 asyncio.to_thread라 완전히 막지는 않지만).
+                # 굶기지 않게 한다(원래도 스레드로 돌리지만 완전히 막지는 않는다).
                 gc.collect()
                 await asyncio.sleep(0)
         log.info(

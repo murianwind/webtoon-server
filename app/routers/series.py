@@ -233,7 +233,12 @@ async def save_progress(series_id: str, body: ProgressIn, request: Request):
         # 발생하지 않아서, 그것만 보고 있으면 아무리 끝까지 읽어도 영원히 "읽는 중"에 머무르게 된다.
         # 그래서 이런 회차에 한해서는, 실제로 마지막 페이지까지 도달했으면 그 자체를
         # 완독으로 인정한다. (run_platform_io 이유는 continue_reading과 동일)
-        page_count = len(await services.run_platform_io(series["platform"], scan.list_zip_image_names, chapters[idx]["path"]))
+        try:
+            page_count = len(await services.run_platform_io(series["platform"], scan.list_zip_image_names, chapters[idx]["path"]))
+        except OSError:
+            # 회차 파일이 옮겨졌거나 지워졌는데 재스캔 전이라 카탈로그가 아직 모르는 경우. 페이지 수를 알 수 없으니 완독
+            # 판정만 건너뛰고, 받은 위치는 그대로 저장한다(500으로 두면 읽던 위치가 저장되지 않는다).
+            page_count = 0
         if page_count > 0 and body.page_index >= page_count - 1:
             access_control.mark_chapters_read(profile, series_id, [chapters[idx]["id"]])
             access_control.set_progress(profile, series_id, body.chapter_id, idx, db.PAGE_FINISHED_SENTINEL)

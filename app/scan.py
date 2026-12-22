@@ -260,7 +260,14 @@ def _report_platform_problems(current: dict[tuple[str, str], str]) -> None:
 
 
 def list_platforms_in_scan_order() -> list[str]:
-    """
+    """플랫폼 폴더 목록(스캔 순서). 자세한 내용은 list_platforms_with_status."""
+    return list_platforms_with_status()[0]
+
+
+def list_platforms_with_status() -> tuple[list[str], bool]:
+    """(플랫폼 폴더 목록, 목록을 빠짐없이 읽었는지). 라이브러리 폴더가 없거나 못 읽었거나 읽지 못한 항목이 하나라도
+    있으면 False - 그때는 "목록에 없는 플랫폼"이 정말 지워진 것인지 알 수 없다.
+
     스캔할 플랫폼 폴더 목록을, 로컬이 먼저 오고 네트워크 드라이브가 나중에 오도록 정렬해서
     반환한다. 어떤 폴더가 "느린(네트워크) 저장소"인지는 컨테이너 안에서 자동으로 알아낼
     방법이 마땅치 않아서(마운트 방식이 여러 가지라 자동 판별이 애매함), 환경변수
@@ -270,16 +277,16 @@ def list_platforms_in_scan_order() -> list[str]:
     problems: dict[tuple[str, str], str] = {}
     try:
         if not S_ISDIR(os.stat(LIBRARY_ROOT).st_mode):
-            return []
+            return [], False
         names = sorted(os.listdir(LIBRARY_ROOT))
     except FileNotFoundError:
-        return []  # 라이브러리를 아직 안 붙인 상태는 문제로 보지 않는다
+        return [], False  # 라이브러리를 아직 안 붙인 상태는 문제로 보지 않는다(다만 지워진 플랫폼을 판단할 수는 없다)
     except OSError as e:
         problems[(LIBRARY_ROOT, type(e).__name__)] = (
             f"라이브러리 폴더({LIBRARY_ROOT})를 읽을 수 없습니다 ({e.strerror}). {_PERMISSION_HINT}"
         )
         _report_platform_problems(problems)
-        return []
+        return [], False
     platforms = []
     unreadable = set()
     for name in names:
@@ -301,7 +308,7 @@ def list_platforms_in_scan_order() -> list[str]:
     _report_platform_problems(problems)
     fast_platforms = [p for p in platforms if p not in slow]
     slow_platforms = [p for p in platforms if p in slow]
-    return fast_platforms + slow_platforms
+    return fast_platforms + slow_platforms, not unreadable
 
 
 def is_slow_platform(platform: str) -> bool:
@@ -426,6 +433,38 @@ def scan_single_series(platform: str, series_ref: str) -> tuple[dict, dict] | No
     return None
 
 
+# iter_platform_series_streaming이 series_entry 자리에 내놓는 표시: 폴더는 찾았지만 읽다가 오류가 났다(없어진 것이 아님).
+SERIES_READ_FAILED = object()
+
+
+class PlatformWalkIncomplete(Exception):
+    """플랫폼 폴더를 훑는 중 일부 폴더의 목록을 읽지 못했다. 찾은 시리즈는 모두 내놓은 뒤에 올라온다.
+
+    unreadable_refs: 읽지 못한 폴더의 위치(플랫폼 폴더 기준 상대 경로, series_ref와 같은 "/" 구분). 그 아래 시리즈만 지워졌는지
+    알 수 없고 나머지는 끝까지 훑었으므로, 호출하는 쪽은 이 아래만 남기고 나머지는 평소처럼 정리할 수 있다. 플랫폼 폴더
+    자체나 위치를 알 수 없는 오류가 있으면 None(아무것도 정리하면 안 된다)."""
+
+    def __init__(self, platform: str, platform_path: str, errors: list[OSError]):
+        self.platform = platform
+        self.errors = errors
+        self.unreadable_refs = _relative_refs(platform_path, errors)
+        first = errors[0]
+        super().__init__(f"'{platform}' 폴더 {len(errors)}곳을 읽지 못함 (예: {getattr(first, 'filename', '')}: {first.strerror or first})")
+
+
+def _relative_refs(platform_path: str, errors: list[OSError]) -> list[str] | None:
+    refs = []
+    for error in errors:
+        filename = getattr(error, "filename", None)
+        if not filename:
+            return None
+        ref = os.path.relpath(os.fspath(filename), platform_path).replace(os.sep, "/")
+        if ref == "." or ref.startswith(".."):
+            return None
+        refs.append(ref)
+    return refs
+
+
 def iter_platform_series_streaming(platform: str):
     """
     플랫폼 폴더를 훑으면서, 시리즈 폴더를 "발견하는 즉시"(전체 폴더 구조를 다 훑기를
@@ -448,14 +487,25 @@ def iter_platform_series_streaming(platform: str):
     platform_path = os.path.join(LIBRARY_ROOT, platform)
     if not os.path.isdir(platform_path):
         return
-    for dirpath, dirnames, filenames in os.walk(platform_path):
+    # 폴더 목록을 읽다 난 오류. os.walk는 기본으로 이런 오류를 조용히 건너뛰어서, 하위 폴더를 못 읽었는데도
+    # "끝까지 훑었다"로 끝나 그 아래 시리즈가 정리(prune) 대상이 되어 목록에서 사라졌다.
+    walk_errors: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(platform_path, onerror=walk_errors.append):
         dirnames.sort()
         has_archive = any(os.path.splitext(f.lower())[1] in ARCHIVE_EXTS for f in filenames)
         if not has_archive:
             continue
         dirnames.clear()  # 시리즈 폴더로 인식된 곳 안쪽은 더 내려가지 않음(중복/오인 방지)
         series_ref = os.path.relpath(dirpath, platform_path).replace(os.sep, "/")
-        result = _scan_series_at_path(platform, series_ref, dirpath)
+        try:
+            result = _scan_series_at_path(platform, series_ref, dirpath)
+        except OSError as e:
+            # 회차 파일 하나를 못 읽어도(권한·끊긴 링크·네트워크 오류 등) 이 시리즈만 건너뛰고 다음 폴더로 간다. 예전에는
+            # 예외가 위로 올라가 이 플랫폼의 나머지 스캔이 통째로 멈췄다. 이 폴더의 기존 항목은 그대로 둬야 하므로
+            # SERIES_READ_FAILED로 알린다(호출하는 쪽이 정리 대상에서 뺀다).
+            log.warning(f"'{platform}/{series_ref}' 폴더를 읽지 못해 이번 스캔에서는 건너뜁니다(기존 항목 유지): {e}")
+            yield series_ref, SERIES_READ_FAILED, None
+            continue
         if result:
             series_entry, chapters_map = result
             # 제외 목록은 폴더마다 최신 값을 읽는다. 시작할 때 한 번만 읽으면 네트워크 드라이브처럼
@@ -464,6 +514,9 @@ def iter_platform_series_streaming(platform: str):
             yield series_ref, series_entry, chapters_map
         else:
             yield series_ref, None, None
+    if walk_errors:
+        # 다른 폴더는 모두 반영한 뒤에 알린다 - 호출하는 쪽은 이 스캔을 완주로 보지 않아 정리를 하지 않는다
+        raise PlatformWalkIncomplete(platform, platform_path, walk_errors)
 
 
 # 회차 zip의 이미지 목록 캐시. 네트워크 드라이브(rclone 등)에서는 zip을 여는 것(중앙 디렉터리 읽기)
