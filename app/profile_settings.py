@@ -49,6 +49,13 @@ def set_setting(profile_id: str, key: str, value: str) -> None:
         conn.commit()
 
 
+def delete_all_data_for_profile(profile_id: str) -> None:
+    """프로필을 지울 때 그 프로필의 profile_settings 행도 함께 지운다(남겨 두면 지운 프로필의 데이터가 백업에 계속 실린다)."""
+    with db.db_connection() as conn:
+        conn.execute("DELETE FROM profile_settings WHERE profile_id = ?", (profile_id,))
+        conn.commit()
+
+
 def export_all() -> list[dict]:
     """백업용 - 모든 프로필의 검색/정렬/필터 설정을 전부 내보낸다."""
     init_schema()

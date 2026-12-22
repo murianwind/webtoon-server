@@ -44,6 +44,30 @@ def make_chapter_zip(path: str, page_count: int = 3, width: int = 400, height: i
 
 
 @pytest.fixture(autouse=True)
+def browser_like_profile_device_cookie(monkeypatch):
+    """TestClient 하나를 "공유 프로필 화면을 한 번 연 브라우저"처럼 만든다: 기기 쿠키를 하나씩 갖고 시작한다.
+
+    실제 브라우저는 공유 링크 화면(/p/<토큰>/)을 처음 열 때 기기 쿠키를 받고, 화면의 스크립트가 그 쿠키로 API를 부른다.
+    서버는 쿠키 없이 온 API 요청을 기기로 등록하지 않고 막으므로(main.py 기기 게이트), API부터 부르는 테스트가 매번 화면을
+    먼저 열지 않아도 되게 한다. 클라이언트마다 다른 값이라 "다른 TestClient = 다른 기기"인 것은 그대로다. 쿠키 없는 요청
+    자체를 보는 테스트는 client.cookies.clear()로 지우고 시작한다."""
+    import secrets
+
+    from starlette.testclient import TestClient as StarletteTestClient
+
+    from app import profile_devices
+
+    original_init = StarletteTestClient.__init__
+
+    def init_with_device_cookie(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        # 서버가 응답으로 다시 심는 쿠키와 같은 도메인으로 둬야 같은 쿠키 하나로 이어진다(다르면 이름이 같은 쿠키가 둘 생긴다)
+        self.cookies.set(profile_devices.PROFILE_DEVICE_COOKIE_NAME, secrets.token_urlsafe(24), domain="testserver.local")
+
+    monkeypatch.setattr(StarletteTestClient, "__init__", init_with_device_cookie)
+
+
+@pytest.fixture(autouse=True)
 def fresh_precompute_lock(monkeypatch):
     """asyncio.Lock은 대기자(경합)가 처음 생긴 이벤트 루프에 묶인다. 운영은 루프가 하나라 문제가 없지만 테스트는
     asyncio.run마다 새 루프를 쓰므로, 한 테스트에서 묶인 락이 다음 테스트에서 "다른 루프에 묶였다"는 오류를 낸다.

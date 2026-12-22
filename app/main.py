@@ -228,7 +228,15 @@ async def profile_and_admin_gate(request, call_next):
         request.state.profile_device_id = device_id
 
         device_status = "approved"
-        if profile_devices.is_device_registered(profile["id"], device_id):
+        if is_new_device_cookie:
+            # 쿠키 없이 온 요청(첫 방문, 링크 미리보기 봇, 쿠키를 버리는 스크립트 등)은 기기로 등록하지 않는다 - 예전에는
+            # 요청마다 새 기기로 등록돼 2대 제한 칸을 금방 채웠다. 화면 요청이면 쿠키만 발급하고 화면을 내려 주며(화면
+            # 안의 데이터는 모두 API로 받으므로 화면 자체에는 콘텐츠가 없다), 그 화면의 스크립트가 쿠키를 가지고 다시
+            # 보내는 API 요청에서 등록한다. 쿠키 없는 API 요청은 등록도 콘텐츠도 없이 막는다(아래).
+            device_status = "approved" if not rest.startswith("/api/") else "needs_cookie"
+            if device_status == "approved" and profile_devices.count_devices(profile["id"]) >= profile_devices.MAX_DEVICES_PER_PROFILE:
+                device_status = "needs_request"  # 이미 2대면 화면 대신 승인 대기 안내를 보여 준다(등록은 여전히 안 함)
+        elif profile_devices.is_device_registered(profile["id"], device_id):
             profile_devices.touch_device(profile["id"], device_id)
         elif profile_devices.count_devices(profile["id"]) < profile_devices.MAX_DEVICES_PER_PROFILE:
             label = request.headers.get("user-agent", "알 수 없는 기기")[:120]
@@ -237,7 +245,9 @@ async def profile_and_admin_gate(request, call_next):
             pending = profile_devices.get_pending_request(profile["id"], device_id)
             device_status = "pending" if pending else "needs_request"
 
-        if device_status != "approved" and rest not in ("/api/device/status", "/api/device/request"):
+        if device_status == "needs_cookie":
+            response = JSONResponse({"detail": "device_not_approved", "status": device_status}, status_code=403)
+        elif device_status != "approved" and rest not in ("/api/device/status", "/api/device/request"):
             if rest.startswith("/api/"):
                 response = JSONResponse(
                     {"detail": "device_not_approved", "status": device_status}, status_code=403

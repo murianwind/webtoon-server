@@ -108,6 +108,13 @@ def clear_request_on_approval(profile_id: str, series_id: str) -> None:
         conn.commit()
 
 
+def delete_all_data_for_profile(profile_id: str) -> None:
+    """프로필을 지울 때 그 프로필의 access_requests 행도 함께 지운다(남겨 두면 지운 프로필의 데이터가 백업에 계속 실린다)."""
+    with db.db_connection() as conn:
+        conn.execute("DELETE FROM access_requests WHERE profile_id = ?", (profile_id,))
+        conn.commit()
+
+
 def export_all() -> list[dict]:
     """백업용 - 모든 프로필의 대기중/거부된 요청 내역을 전부 내보낸다."""
     init_schema()

@@ -196,13 +196,32 @@ async function probeChapterPages(chapterId) {
   return null;
 }
 
-function showTimeRestrictedMessage(windows) {
+function timeRestrictedScheduleText(windows) {
   const dayLabels = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"];
   const formatMinutes = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-  const scheduleText = (windows || [])
+  return (windows || [])
     .map((w) => `${dayLabels[w.day_of_week]} ${formatMinutes(w.start_minute)}~${formatMinutes(w.end_minute)}`)
     .join(", ");
-  pagesEl.innerHTML = `<div class="empty-state">지금은 웹툰 보는 시간이 아니에요.<br>웹툰은 ${scheduleText || "정해진 시간"}에만 볼 수 있어요.<br>요일과 시간 변경을 원하시면 관리자에게 요청하세요.</div>`;
+}
+
+// 첫 회차부터 막혔을 때(시리즈를 열거나 사이드바로 다른 회차로 옮김): 화면 전체를 안내로 바꾼다
+function showTimeRestrictedMessage(windows) {
+  pagesEl.innerHTML = `<div class="empty-state">지금은 웹툰 보는 시간이 아니에요.<br>웹툰은 ${esc(timeRestrictedScheduleText(windows) || "정해진 시간")}에만 볼 수 있어요.<br>요일과 시간 변경을 원하시면 관리자에게 요청하세요.</div>`;
+}
+
+// 읽던 회차 끝에서 다음 화를 이어 붙이려다 막혔을 때: 읽던 화면은 그대로 두고 그 아래에 안내 카드만 붙인다
+function appendTimeRestrictedCard(windows) {
+  const el = document.createElement("div");
+  el.className = "next-chapter time-restricted-card";
+  el.innerHTML = `
+    <a class="next-card" href="${esc(withProfilePrefix("/"))}">
+      <span class="eyebrow"></span>
+      <span class="next-title">웹툰 목록으로 →</span>
+    </a>
+  `;
+  el.querySelector(".eyebrow").textContent =
+    `지금은 웹툰 보는 시간이 아니에요. 다음 화는 ${timeRestrictedScheduleText(windows) || "정해진 시간"}에 볼 수 있어요.`;
+  pagesEl.appendChild(el);
 }
 
 let positioningTimer = null;
@@ -1060,8 +1079,8 @@ async function appendChapter(chapter, { scrollToPage = null, skipPages = 0, know
     if (!res.ok) {
       const errorBody = await res.json().catch(() => ({}));
       if (res.status === 403 && errorBody.detail && errorBody.detail.reason === "outside_allowed_reading_time") {
-        showTimeRestrictedMessage(errorBody.detail.windows);
-        return;
+        // 읽던 화면을 지울지(첫 회차) 끝에 안내만 붙일지(이어 붙이기)는 호출한 쪽이 정한다
+        return { timeRestricted: errorBody.detail.windows };
       }
       if (res.status === 404 && errorBody.detail && errorBody.detail.reason === "chapter_file_missing") {
         return { missingMessage: errorBody.detail.message }; // 읽던 화면을 지울지 말지는 호출한 쪽이 정한다
@@ -1156,6 +1175,7 @@ async function loadNextChapter() {
     }
     const result = await appendChapter(next, { skipPages });
     if (result && result.missingMessage) showToast(result.missingMessage);
+    if (result && result.timeRestricted) appendTimeRestrictedCard(result.timeRestricted);
   } finally {
     isLoadingNext = false;
   }
@@ -1280,7 +1300,11 @@ async function jumpToChapter(ch) {
   isLoadingNext = false;
 
   beginPositioning();
-  await appendChapter(ch, { scrollToPage: 0, knownPageCount });
+  const result = await appendChapter(ch, { scrollToPage: 0, knownPageCount });
+  if (result && result.timeRestricted) {
+    revealPages();
+    showTimeRestrictedMessage(result.timeRestricted);
+  }
 }
 
 function openSidebar() {
@@ -1381,6 +1405,10 @@ async function load() {
 
   const result = await appendChapter(startChapter, { scrollToPage: initialPage });
   if (result && result.missingMessage) showMissingFileMessage(result.missingMessage);
+  if (result && result.timeRestricted) {
+    revealPages();
+    showTimeRestrictedMessage(result.timeRestricted);
+  }
 }
 
 load();
