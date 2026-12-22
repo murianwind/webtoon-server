@@ -238,3 +238,29 @@ def test_card_has_no_detached_flag_when_nothing_is_cut_off_or_nothing_is_unread(
 
     """THEN 안 읽은 회차가 없으니 역시 표시가 없다"""
     assert _card(client)["unread_only_detached"] is False
+
+
+def test_card_keeps_normal_badge_when_reading_inside_the_cut_off_segment(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 1~3화를 읽은 뒤 끊긴 7화를 읽는 중인 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+    for chapter in chapters[:3]:
+        client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
+    client.put(f"/api/series/{sid}/progress", json={"chapter_id": chapters[3]["id"], "page_index": 0})
+
+    """THEN 이어보기 위치가 끊긴 구간 안으로 옮겨갔으니 7화는 이어 읽을 회차라 끊김 표시가 없다"""
+    assert _card(client)["unread_only_detached"] is False
+
+
+def test_card_keeps_normal_badge_while_the_last_chapter_of_a_segment_is_unread(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 1~2화를 읽고 3화(구간의 마지막 회차)를 읽는 중인 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+    for chapter in chapters[:2]:
+        client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
+    client.put(f"/api/series/{sid}/progress", json={"chapter_id": chapters[2]["id"], "page_index": 0})
+
+    """THEN 3화가 아직 남았으니 끊김 표시가 없다"""
+    assert _card(client)["unread_only_detached"] is False

@@ -166,10 +166,8 @@ def _series_id(site: str) -> str:
     return httpx.get(f"{site}/api/series").json()[0]["id"]
 
 
-def _badge_color(page: Page) -> str:
-    badge = page.locator(".card", has_text=TITLE).locator(".unread-badge")
-    expect(badge).to_be_visible()
-    return badge.evaluate("el => getComputedStyle(el).backgroundColor")
+def _badge(page: Page):
+    return page.locator(".card", has_text=TITLE).locator(".unread-badge")
 
 
 def test_card_badge_turns_gray_only_when_just_cut_off_chapters_are_left(gap_site, page: Page):
@@ -177,13 +175,14 @@ def test_card_badge_turns_gray_only_when_just_cut_off_chapters_are_left(gap_site
     site, chapters, _ = gap_site
     httpx.put(f"{site}/api/series/{_series_id(site)}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapters[0]["id"]})
     page.goto(site)
-    accent = _badge_color(page)
+    expect(_badge(page)).to_have_text("3")
+    expect(_badge(page)).not_to_have_css("background-color", "rgb(58, 62, 70)")
 
     """WHEN 이어진 2, 3화까지 읽어 끊긴 7화만 남으면"""
     for chapter in chapters[1:3]:
         httpx.put(f"{site}/api/series/{_series_id(site)}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
     page.goto(site)
 
-    """THEN 배지가 초록색에서 무채색으로 바뀐다"""
-    assert _badge_color(page) != accent
-    assert _badge_color(page) == "rgb(58, 62, 70)"
+    """THEN 배지가 초록색에서 무채색으로 바뀐다(부팅 캐시가 먼저 그린 예전 배지가 아니라 갱신된 배지를 기다린다)"""
+    expect(_badge(page)).to_have_text("1")
+    expect(_badge(page)).to_have_css("background-color", "rgb(58, 62, 70)")
