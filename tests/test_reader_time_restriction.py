@@ -65,7 +65,7 @@ def test_reader_blocked_outside_window_but_list_still_works(profile_with_two_cha
     with patch("app.profile_time_restrictions.datetime") as mock_dt:
         from datetime import datetime
 
-        mock_dt.now.return_value = datetime(2026, 1, 6, 12, 0)  # 화요일(창 없음) - 막혀야 함
+        mock_dt.now.return_value = datetime(2026, 1, 5, 12, 0)  # 월요일 12시(창을 정한 요일의 창 밖) - 막혀야 함
 
         """WHEN 시간대 밖에 회차 페이지를 요청하면"""
         r = client.get(f"/p/{token}/api/chapters/{chapter_id}/pages/0")
@@ -132,7 +132,7 @@ def test_admin_is_never_affected_by_time_windows(profile_with_two_chapters):
     with patch("app.profile_time_restrictions.datetime") as mock_dt:
         from datetime import datetime
 
-        mock_dt.now.return_value = datetime(2026, 1, 6, 3, 0)  # 프로필한텐 막힐 시각
+        mock_dt.now.return_value = datetime(2026, 1, 5, 3, 0)  # 프로필한텐 막힐 시각(시간대를 정한 월요일의 창 밖)
 
         """WHEN 관리자(프로필 아님)가 같은 회차를 요청하면"""
         admin_client = ctx["admin_client"]

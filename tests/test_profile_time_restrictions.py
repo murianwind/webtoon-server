@@ -26,8 +26,8 @@ def test_window_allows_inside_and_blocks_outside(library):
     """AND 같은 요일이라도 창 밖의 시각은 막힌다"""
     assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 5, 22, 0)) is False  # 월 22시
 
-    """AND 다른 요일은 창이 없으니 막힌다"""
-    assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 6, 19, 0)) is False  # 화 19시
+    """AND 시간대를 정하지 않은 다른 요일은 제한이 없다(화면 안내문: 체크 안 한 요일은 항상 접속 가능)"""
+    assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 6, 3, 0)) is True  # 화 새벽 3시
 
 
 def test_multiple_windows_across_different_days(library):
@@ -41,10 +41,11 @@ def test_multiple_windows_across_different_days(library):
         ],
     )
 
-    """THEN 두 창 다 각자 허용되고, 그 사이 요일은 막힌다"""
+    """THEN 두 창 다 각자 허용되고, 그 요일의 창 밖은 막히며, 시간대를 안 정한 요일은 제한이 없다"""
     assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 10, 15, 0)) is True  # 토 15시
     assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 11, 15, 0)) is True  # 일 15시
-    assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 9, 15, 0)) is False  # 금 15시
+    assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 10, 23, 0)) is False  # 토 23시
+    assert time_restrictions.is_within_allowed_time("p1", now=datetime(2026, 1, 9, 23, 0)) is True  # 금 23시
 
 
 def test_windows_are_isolated_per_profile(library):

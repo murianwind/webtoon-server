@@ -8,7 +8,16 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import access_control, access_requests, catalog, profile_devices, profile_progress, profile_time_restrictions as time_restrictions, profiles
+from .. import (
+    access_control,
+    access_requests,
+    catalog,
+    profile_devices,
+    profile_progress,
+    profile_settings,
+    profile_time_restrictions as time_restrictions,
+    profiles,
+)
 
 log = logging.getLogger("webtoon-server")
 # 프로필 관리(생성/수정/삭제, 요청 승인/거부 등)는 전부 관리자 전용이다 - 공유 프로필이
@@ -108,8 +117,9 @@ def delete_profile(profile_id: str):
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
     profiles.delete_profile(profile_id)
-    profile_progress.delete_all_data_for_profile(profile_id)
-    profile_devices.delete_all_data_for_profile(profile_id)
+    # 프로필 단위로 저장하는 데이터를 모두 함께 지운다(빠진 모듈이 있으면 지운 프로필의 행이 DB와 백업에 남는다)
+    for module in (profile_progress, profile_devices, profile_settings, time_restrictions, access_requests):
+        module.delete_all_data_for_profile(profile_id)
     return {"ok": True}
 
 
@@ -144,16 +154,20 @@ def get_browse_filters(profile_id: str):
 
 
 class TimeWindowsIn(BaseModel):
-    # [{"day_of_week": 0-6(월=0), "start_minute": 0-1439, "end_minute": 0-1439}, ...]
+    # [{"day_of_week": 0-6(월=0), "start_minute": 0-1439, "end_minute": 1-1440(24:00)}, ...] - 그날 안, 시작 < 끝
     windows: list[dict]
 
 
 @router.put("/api/admin/profiles/{profile_id}/time-windows")
 def set_time_windows(profile_id: str, body: TimeWindowsIn):
-    """리더(회차 페이지)만 막는 접속 가능 시간대. 빈 목록이면 제한 없음."""
+    """리더(회차 페이지)만 막는 접속 가능 시간대. 빈 목록이면 제한 없음. 자정을 넘기거나 시작이 끝보다 늦으면 400."""
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
-    time_restrictions.set_time_windows(profile_id, body.windows)
+    try:
+        windows = time_restrictions.validate_windows(body.windows)
+    except time_restrictions.InvalidTimeWindow as e:
+        raise HTTPException(400, str(e))
+    time_restrictions.set_time_windows(profile_id, windows)
     return {"ok": True}
 
 
