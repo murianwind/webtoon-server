@@ -79,22 +79,25 @@ def export_backup(include_sessions: bool = False):
 
 
 class RestorePayload(BaseModel):
+    # 항목이 없으면(None) "그 데이터는 이 백업에 없다"는 뜻이다 - 빈 목록([])으로 바꿔 기존 데이터를 지우지 않고 그대로 둔다.
+    # 옛 버전 백업에는 뒤에 생긴 항목이 없고, 엉뚱한 JSON을 올렸을 때 데이터가 통째로 지워지면 안 되기 때문이다.
+    # version·progress·app_settings는 첫 버전부터 있던 항목이라 없으면 백업 파일이 아닌 것으로 보고 거절한다.
     version: int | None = None
-    progress: list[dict] = []
-    app_settings: list[dict] = []
-    read_chapters: list[dict] = []
+    progress: list[dict] | None = None
+    app_settings: list[dict] | None = None
+    read_chapters: list[dict] | None = None
     # None(키 없음)이면 현재 로그인된 기기들을 그대로 둔다. 지우면 복원한 관리자가 바로 로그아웃된다.
     remembered_devices: list[dict] | None = None
-    profiles: list[dict] = []
-    profile_browse_filters: list[dict] = []
-    profile_allowed_series: list[dict] = []
-    profile_progress: list[dict] = []
-    profile_read_chapters: list[dict] = []
-    profile_settings: list[dict] = []
-    profile_time_windows: list[dict] = []
-    access_requests: list[dict] = []
-    profile_devices: list[dict] = []
-    profile_device_requests: list[dict] = []
+    profiles: list[dict] | None = None
+    profile_browse_filters: list[dict] | None = None
+    profile_allowed_series: list[dict] | None = None
+    profile_progress: list[dict] | None = None
+    profile_read_chapters: list[dict] | None = None
+    profile_settings: list[dict] | None = None
+    profile_time_windows: list[dict] | None = None
+    access_requests: list[dict] | None = None
+    profile_devices: list[dict] | None = None
+    profile_device_requests: list[dict] | None = None
 
 
 # 백업 파일 내용이 잘못됐을 때 import 함수에서 나는 예외들(형식/타입/제약 조건 위반).
@@ -103,6 +106,11 @@ _BAD_BACKUP_ERRORS = (ValueError, TypeError, KeyError, AttributeError, sqlite3.I
 
 @router.post("/api/restore")
 async def import_backup(body: RestorePayload):
+    if body.version is None or body.progress is None or body.app_settings is None:
+        raise HTTPException(
+            400,
+            "백업 파일이 아닙니다(version, progress, app_settings 항목이 필요합니다). 기존 데이터는 바뀌지 않았습니다.",
+        )
     # 테이블 생성(DDL)은 트랜잭션 밖에서 먼저 보장한다(연결을 받은 import 함수는 스키마를 다시 만들지 않는다).
     for module in (auth, profiles, profile_progress, profile_settings, profile_time_restrictions,
                    access_requests, profile_devices):
@@ -121,17 +129,29 @@ async def import_backup(body: RestorePayload):
                 if body.remembered_devices is None
                 else auth.import_remembered_devices(body.remembered_devices, conn=conn)
             )
-            profiles_count = profiles.import_all(
-                body.profiles, body.profile_browse_filters, body.profile_allowed_series, conn=conn
+            # 함께 저장되는 묶음(프로필+필터+허용목록 등)은 대표 항목이 백업에 있을 때만 교체한다. 대표 항목은 있는데
+            # 딸린 항목만 없으면 그 딸린 항목은 비어 있던 것으로 본다(내보내기는 항상 묶음을 함께 쓴다).
+            profiles_count = (
+                0 if body.profiles is None
+                else profiles.import_all(body.profiles, body.profile_browse_filters or [], body.profile_allowed_series or [], conn=conn)
             )
-            profile_progress_count = profile_progress.import_all(
-                body.profile_progress, body.profile_read_chapters, conn=conn
+            profile_progress_count = (
+                0 if body.profile_progress is None
+                else profile_progress.import_all(body.profile_progress, body.profile_read_chapters or [], conn=conn)
             )
-            profile_settings_count = profile_settings.import_all(body.profile_settings, conn=conn)
-            profile_time_windows_count = profile_time_restrictions.import_all(body.profile_time_windows, conn=conn)
-            access_requests_count = access_requests.import_all(body.access_requests, conn=conn)
-            profile_devices_count = profile_devices.import_all(
-                body.profile_devices, body.profile_device_requests, conn=conn
+            profile_settings_count = (
+                0 if body.profile_settings is None else profile_settings.import_all(body.profile_settings, conn=conn)
+            )
+            profile_time_windows_count = (
+                0 if body.profile_time_windows is None
+                else profile_time_restrictions.import_all(body.profile_time_windows, conn=conn)
+            )
+            access_requests_count = (
+                0 if body.access_requests is None else access_requests.import_all(body.access_requests, conn=conn)
+            )
+            profile_devices_count = (
+                0 if body.profile_devices is None
+                else profile_devices.import_all(body.profile_devices, body.profile_device_requests or [], conn=conn)
             )
             conn.commit()
     except _BAD_BACKUP_ERRORS:

@@ -39,6 +39,8 @@ def _assert_nothing_changed(existing_data):
 def test_a_failure_in_a_later_table_leaves_everything_unchanged(client, existing_data):
     """GIVEN 앞쪽 테이블(설정, 기기)은 정상이고 뒤쪽 테이블(프로필)에서 제약 조건을 어기는 백업(같은 토큰 두 개)"""
     payload = {
+        "version": 3,
+        "progress": [],
         "app_settings": [{"key": "restored_key", "value": "v"}],
         "remembered_devices": [],
         "profiles": [
@@ -58,6 +60,8 @@ def test_a_failure_in_a_later_table_leaves_everything_unchanged(client, existing
 def test_entries_that_are_not_json_objects_are_rejected_before_anything_changes(client, existing_data):
     """GIVEN 앞쪽 테이블은 정상이고 뒤쪽 항목이 객체가 아닌 백업(예: 숫자)"""
     payload = {
+        "version": 3,
+        "progress": [],
         "app_settings": [{"key": "restored_key", "value": "v"}],
         "remembered_devices": [5],
     }
@@ -73,6 +77,7 @@ def test_entries_that_are_not_json_objects_are_rejected_before_anything_changes(
 def test_a_wrongly_typed_value_is_a_400_and_changes_nothing(client, existing_data):
     """GIVEN 숫자여야 할 값이 문자열인 진행률 항목"""
     payload = {
+        "version": 3,
         "app_settings": [{"key": "restored_key", "value": "v"}],
         "progress": [{"series_id": "s", "chapter_id": "c", "chapter_index": "숫자아님"}],
     }
@@ -88,6 +93,8 @@ def test_a_wrongly_typed_value_is_a_400_and_changes_nothing(client, existing_dat
 def test_a_valid_restore_still_replaces_everything(client, existing_data):
     """GIVEN 정상 백업"""
     payload = {
+        "version": 3,
+        "progress": [],
         "app_settings": [{"key": "restored_key", "value": "v"}],
         "remembered_devices": [],
         "profiles": [{"id": "p9", "name": "복원된 프로필", "token": "tok-9", "created_at": "2026-01-01"}],
@@ -107,6 +114,8 @@ def test_a_valid_restore_still_replaces_everything(client, existing_data):
 def test_a_failure_in_the_last_table_leaves_earlier_tables_unchanged(client, existing_data):
     """GIVEN 앞쪽 테이블은 모두 정상이고 마지막 단계(요청 내역)에서 기본키가 겹치는 백업"""
     payload = {
+        "version": 3,
+        "progress": [],
         "app_settings": [{"key": "restored_key", "value": "v"}],
         "profiles": [{"id": "p1", "name": "가", "token": "t1", "created_at": "2026-01-01"}],
         "access_requests": [
@@ -132,7 +141,10 @@ def test_a_server_side_database_error_is_not_reported_as_a_bad_backup(client, ex
 
     """WHEN 복원하면"""
     with pytest.raises(sqlite3.OperationalError):
-        client.post("/api/restore", json={"app_settings": [{"key": "restored_key", "value": "v"}]})
+        client.post(
+            "/api/restore",
+            json={"version": 3, "progress": [], "app_settings": [{"key": "restored_key", "value": "v"}], "access_requests": []},
+        )
 
     """THEN 입력 오류(400)로 둔갑하지 않고 서버 오류로 전파되며, 기존 데이터는 그대로다"""
     _assert_nothing_changed(existing_data)

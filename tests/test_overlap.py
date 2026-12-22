@@ -198,7 +198,7 @@ def test_lock_released_and_remaining_items_finish_after_midway_stop(library, mon
     series = list(catalog.get_series_map().values())[0]
     chapters = series["chapters"]
     for i in range(1, len(chapters)):
-        assert db.get_cached_overlap(chapters[i]["id"]) is not None
+        assert db.get_cached_overlap(chapters[i]["id"], chapters[i - 1]["id"]) is not None
 
 
 def test_off_setting_does_not_block_cover_precompute_in_same_generation(library, monkeypatch):

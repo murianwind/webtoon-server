@@ -72,9 +72,30 @@ def init_schema() -> None:
             )
             """
         )
+        # 예전 단일 커서 진행률을 회차별 읽음 기록으로 옮기는 작업(services.migrate_legacy_progress_if_needed)을 이미 한
+        # 시리즈. 읽음 기록이 비어 있는지로 판단하면 사용자가 나중에 회차를 전부 안 읽음으로 돌렸을 때 다시 옮겨져서
+        # 안 읽은 앞 회차들이 읽음으로 바뀌었다. 읽음 기록이 있는 시리즈는 이미 옮긴 것이므로 표시를 채워 둔다.
+        conn.execute("CREATE TABLE IF NOT EXISTS legacy_progress_migrated (series_id TEXT PRIMARY KEY)")
+        _mark_series_with_read_chapters_migrated(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _mark_series_with_read_chapters_migrated(conn) -> None:
+    conn.execute("INSERT OR IGNORE INTO legacy_progress_migrated (series_id) SELECT DISTINCT series_id FROM read_chapters")
+
+
+def is_legacy_progress_migrated(series_id: str) -> bool:
+    with db_connection() as conn:
+        row = conn.execute("SELECT 1 FROM legacy_progress_migrated WHERE series_id = ?", (series_id,)).fetchone()
+    return row is not None
+
+
+def mark_legacy_progress_migrated(series_id: str) -> None:
+    with db_connection() as conn:
+        conn.execute("INSERT OR IGNORE INTO legacy_progress_migrated (series_id) VALUES (?)", (series_id,))
+        conn.commit()
 
 
 @contextmanager
@@ -254,11 +275,13 @@ def set_later_series_ids(series_ids: set[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def get_cached_overlap(next_chapter_id: str) -> int | None:
+def get_cached_overlap(next_chapter_id: str, prev_chapter_id: str) -> int | None:
+    """저장된 겹침 값. 계산할 때의 이전 회차가 지금 이전 회차(prev_chapter_id)와 다르면 없는 것으로 본다 - 사이에 빠졌던
+    회차가 채워지거나 이전 회차가 지워지면 비교 대상이 바뀌었으므로 다시 계산해야 한다."""
     with db_connection() as conn:
         row = conn.execute(
-            "SELECT skip_pages FROM chapter_overlap WHERE next_chapter_id = ?",
-            (next_chapter_id,),
+            "SELECT skip_pages FROM chapter_overlap WHERE next_chapter_id = ? AND prev_chapter_id = ?",
+            (next_chapter_id, prev_chapter_id),
         ).fetchone()
     return row[0] if row else None
 
@@ -309,8 +332,10 @@ def export_backup_data() -> dict:
 
 def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_rows: list | None = None, conn=None) -> tuple[int, int, int]:
     """기존 progress/app_settings/read_chapters를 전부 지우고 주어진 내용으로 교체.
+    read_chapter_rows가 None이면(그 항목이 없는 옛 백업) read_chapters는 지우지 않고 그대로 둔다.
     conn을 주면 그 연결에서 작업하고 커밋하지 않는다(다른 테이블 복원과 한 트랜잭션으로 묶기 위함).
     반환값은 (저장된 progress 건수, 저장된 settings 건수, 저장된 read_chapters 건수)."""
+    keep_read_chapters = read_chapter_rows is None
     read_chapter_rows = read_chapter_rows or []
     progress_count = 0
     settings_count = 0
@@ -318,7 +343,8 @@ def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_ro
     with transaction(conn) as conn:
         conn.execute("DELETE FROM progress")
         conn.execute("DELETE FROM app_settings")
-        conn.execute("DELETE FROM read_chapters")
+        if not keep_read_chapters:
+            conn.execute("DELETE FROM read_chapters")
 
         for row in progress_rows:
             series_id = row.get("series_id")
@@ -360,5 +386,10 @@ def import_backup_data(progress_rows: list, settings_rows: list, read_chapter_ro
                 (series_id, chapter_id),
             )
             read_count += 1
+
+        # 옮김 표시는 복원한 읽음 기록 기준으로 다시 만든다 - 옛 백업(읽음 기록 없이 단일 커서만 있는 진행률)을 복원하면
+        # 그 시리즈들은 다시 한 번 옮겨져야 한다.
+        conn.execute("DELETE FROM legacy_progress_migrated")
+        _mark_series_with_read_chapters_migrated(conn)
 
     return progress_count, settings_count, read_count
