@@ -75,6 +75,8 @@ def list_series(request: Request):
             "chapter_count": total,
             "unread_count": unread,
             "progress_display": progress_display,
+            # 안 읽은 회차가 전부 이어보기 위치 뒤에서 끊긴 회차인지(이어 읽을 게 없는지). 카드 배지를 무채색으로 그린다.
+            "unread_only_detached": services.unread_only_detached(chapters, prog, read_ids),
             # 지금 읽고 있는 회차가 있는지(회차 목록에 "읽는 중"으로 표시되는 회차가 있는지). 읽음 처리된
             # 회차 수(unread_count)만으로는 알 수 없다: 새 웹툰의 1화를 읽는 중이어도 읽은 회차는 0개이고,
             # 전부 읽은 웹툰의 마지막 회차를 다시 열어 읽는 중이어도 안 읽은 회차는 0개다.

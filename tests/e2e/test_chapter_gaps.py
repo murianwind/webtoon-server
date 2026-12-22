@@ -160,3 +160,29 @@ def test_reader_continues_once_the_gap_is_filled(gap_site, library, page: Page):
 
     """THEN 4화가 이어 붙는다"""
     expect(page.locator(f'#pages img[data-chapter="{refreshed[3]["id"]}"]').first).to_be_attached()
+
+
+def _series_id(site: str) -> str:
+    return httpx.get(f"{site}/api/series").json()[0]["id"]
+
+
+def _badge(page: Page):
+    return page.locator(".card", has_text=TITLE).locator(".unread-badge")
+
+
+def test_card_badge_turns_gray_only_when_just_cut_off_chapters_are_left(gap_site, page: Page):
+    """GIVEN 1-2-3-7 웹툰에서 1화만 읽어 이어 읽을 2, 3화가 남은 목록 화면"""
+    site, chapters, _ = gap_site
+    httpx.put(f"{site}/api/series/{_series_id(site)}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapters[0]["id"]})
+    page.goto(site)
+    expect(_badge(page)).to_have_text("3")
+    expect(_badge(page)).not_to_have_css("background-color", "rgb(58, 62, 70)")
+
+    """WHEN 이어진 2, 3화까지 읽어 끊긴 7화만 남으면"""
+    for chapter in chapters[1:3]:
+        httpx.put(f"{site}/api/series/{_series_id(site)}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
+    page.goto(site)
+
+    """THEN 배지가 초록색에서 무채색으로 바뀐다(부팅 캐시가 먼저 그린 예전 배지가 아니라 갱신된 배지를 기다린다)"""
+    expect(_badge(page)).to_have_text("1")
+    expect(_badge(page)).to_have_css("background-color", "rgb(58, 62, 70)")

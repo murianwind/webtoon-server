@@ -609,7 +609,9 @@ a {
 }
 
 /* 나중에 읽기: 안 읽은 회차 수가 초록색으로 쌓이면 "빨리 읽어야 한다"는 압박이 되니 회색으로 */
-.card.later .unread-badge {
+.card.later .unread-badge,
+/* 남은 안 읽은 회차가 전부 번호가 끊긴 회차라 이어 읽을 게 없을 때도 같은 무채색 */
+.card .unread-badge.detached {
   background: #3a3e46;
   color: #cfd3d9;
 }

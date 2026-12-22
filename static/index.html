@@ -555,7 +555,7 @@ function render() {
     card.innerHTML = `
       <div class="cover-wrap">
         <span class="platform-tag">${s.platform}</span>
-        ${s.unread_count > 0 ? `<span class="unread-badge">${s.unread_count}</span>` : ""}
+        ${s.unread_count > 0 ? `<span class="unread-badge${s.unread_only_detached ? " detached" : ""}">${s.unread_count}</span>` : ""}
         <img src="${s.cover_url}" alt="${s.title}" loading="lazy">
         <button class="chapter-list-toggle" title="회차 목록" aria-label="회차 목록">≡</button>
         <button class="select-toggle" title="선택(읽음 상태 관리·목록 이동)" aria-label="선택(읽음 상태 관리·목록 이동)">${isSelected ? "●" : "○"}</button>
