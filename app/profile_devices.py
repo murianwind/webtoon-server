@@ -129,16 +129,6 @@ def touch_device(profile_id: str, device_id: str) -> None:
         conn.commit()
 
 
-def list_devices(profile_id: str) -> list[dict]:
-    with db.db_connection() as conn:
-        rows = conn.execute(
-            "SELECT device_id, label, created_at, last_seen_at FROM profile_devices WHERE profile_id = ? "
-            "ORDER BY last_seen_at DESC",
-            (profile_id,),
-        ).fetchall()
-    return [{"device_id": r[0], "label": r[1], "created_at": r[2], "last_seen_at": r[3]} for r in rows]
-
-
 def _remove_oldest_device(profile_id: str) -> None:
     """마지막 접속(last_seen_at)이 가장 오래된 기기 하나를 지운다 - "등록한 지"가
     아니라 "안 쓴 지" 오래된 걸 기준으로 하므로, 매일 쓰는 기기는 절대 교체되지 않는다."""

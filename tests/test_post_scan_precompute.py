@@ -198,7 +198,7 @@ def test_a_failing_post_scan_precompute_is_logged_and_leaves_nothing_behind(libr
 
     async def scenario():
         monkeypatch.setattr(services, "precompute_covers", failing_covers)
-        services._spawn_background(services._precompute_after_scan())
+        services.spawn_background(services._precompute_after_scan())
         await asyncio.sleep(0.05)
         monkeypatch.setattr(services, "precompute_covers", working_covers)
         """WHEN 그 뒤에 후처리를 다시 요청하면"""

@@ -34,7 +34,9 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          # 배포 이미지(Dockerfile의 FROM python:X.Y)와 같은 버전으로 테스트한다. 다르면 tests/test_dependency_policy.py가
+          # 실패한다 - Dependabot이 베이스 이미지를 올리는 PR에서 이 값도 함께 올려야 한다.
+          python-version: "3.15"
 
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
