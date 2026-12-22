@@ -75,6 +75,11 @@ const PROFILE_TOKEN = (() => {
 })();
 const IS_PROFILE_VIEW = PROFILE_TOKEN !== null;
 
+// 서버가 준 값(회차 이름 등)을 innerHTML 문자열에 넣을 때 쓴다 - 폴더·파일 이름에 마크업이 있어도 글자로만 보이게(index.html과 같은 함수).
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
 if (IS_PROFILE_VIEW) {
   const _originalFetch = window.fetch.bind(window);
   window.fetch = (url, options) => {
@@ -1160,8 +1165,8 @@ function appendEndCard(message) {
   const el = document.createElement("div");
   el.className = "next-chapter";
   el.innerHTML = `
-    <a class="next-card" href="${withProfilePrefix("/")}">
-      <span class="eyebrow">${message}</span>
+    <a class="next-card" href="${esc(withProfilePrefix("/"))}">
+      <span class="eyebrow">${esc(message)}</span>
       <span class="next-title">웹툰 목록으로 →</span>
     </a>
   `;
@@ -1181,7 +1186,7 @@ function renderSidebar() {
     row.dataset.chapterId = ch.id;
     row.dataset.idx = String(idx);
     row.innerHTML = `
-      <span class="sidebar-row-label">${ch.label}</span>
+      <span class="sidebar-row-label">${esc(ch.label)}</span>
       <span class="sidebar-row-status"></span>
     `;
     row.addEventListener("click", () => jumpToChapter(ch));
@@ -1261,7 +1266,7 @@ async function jumpToChapter(ch) {
 
   const alreadyLoaded = loadedChapters.some((c) => c.id === ch.id);
   if (alreadyLoaded) {
-    const target = document.querySelector(`img[data-chapter="${ch.id}"][data-page="0"]`);
+    const target = document.querySelector(`img[data-chapter="${CSS.escape(ch.id)}"][data-page="0"]`);
     if (target) target.scrollIntoView({ block: "start" });
     return;
   }

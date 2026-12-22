@@ -70,11 +70,14 @@ async def request_access(series_id: str, request: Request):
         raise HTTPException(400, "this request was rejected")
 
     series = catalog.get_series(series_id)
-    if not series:
+    # 둘러보기 연령 필터를 통과하지 않는 시리즈는 둘러보기에도 안 보이므로, ID를 알아도 요청할 수 없다(있는지조차
+    # 알리지 않도록 없는 시리즈와 같은 404).
+    if not series or not profiles.series_matches_browse_filters(series, profile["id"]):
         raise HTTPException(404, "series not found")
 
-    access_requests.create_request(profile["id"], series_id)
-    asyncio.create_task(
-        discord_notify.send(f"📬 '{profile['name']}' 프로필이 '{series['title']}' 공개를 요청했습니다.")
-    )
+    # 이미 대기 중인 요청을 다시 보내면 새로 만들지 않으므로 알림도 보내지 않는다(같은 알림이 반복되지 않게)
+    if access_requests.create_request(profile["id"], series_id):
+        asyncio.create_task(
+            discord_notify.send(f"📬 '{profile['name']}' 프로필이 '{series['title']}' 공개를 요청했습니다.")
+        )
     return {"ok": True}

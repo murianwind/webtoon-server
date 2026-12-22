@@ -37,8 +37,13 @@ async def request_device_approval(request: Request):
         raise HTTPException(400, "no device id")
 
     label = request.headers.get("user-agent", "알 수 없는 기기")[:120]
-    profile_devices.create_pending_request(profile["id"], device_id, label)
-    asyncio.create_task(
-        discord_notify.send(f"📱 '{profile['name']}' 프로필에서 새 기기의 접속 승인을 요청했습니다.")
-    )
+    try:
+        created = profile_devices.create_pending_request(profile["id"], device_id, label)
+    except profile_devices.TooManyPendingRequests:
+        raise HTTPException(429, "too many pending device requests")
+    # 같은 기기가 다시 눌러 이미 대기 중이면 알림을 또 보내지 않는다
+    if created:
+        asyncio.create_task(
+            discord_notify.send(f"📱 '{profile['name']}' 프로필에서 새 기기의 접속 승인을 요청했습니다.")
+        )
     return {"ok": True}

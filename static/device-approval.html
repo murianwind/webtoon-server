@@ -49,7 +49,12 @@ function renderNeedsRequest() {
     e.target.disabled = true;
     e.target.textContent = "요청 중...";
     try {
-      await fetch(apiUrl("/api/device/request"), { method: "POST" });
+      const res = await fetch(apiUrl("/api/device/request"), { method: "POST" });
+      if (res.status === 429) {
+        // 이 프로필에 대기 중인 요청이 이미 상한만큼 쌓여 있다 - 관리자가 정리하기 전까지는 새 요청을 받지 않는다
+        e.target.textContent = "대기 중인 요청이 많아 지금은 요청할 수 없어요. 관리자에게 알려 주세요.";
+        return;
+      }
       renderPending();
     } catch (err) {
       e.target.disabled = false;

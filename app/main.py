@@ -157,7 +157,8 @@ async def cache_control_for_api(request, call_next):
     path = request.url.path
     if path.startswith("/api/"):
         if _CACHEABLE_IMAGE_PATH.match(path) and response.status_code == 200:
-            response.headers["Cache-Control"] = "public, max-age=604800"
+            # 커버·페이지는 로그인/프로필 검사를 거친 응답이라 공유 캐시(프록시·CDN)는 저장하지 않게 private로 둔다
+            response.headers["Cache-Control"] = "private, max-age=604800"
         else:
             response.headers["Cache-Control"] = "no-store"
     return response

@@ -48,10 +48,6 @@ def admin_client_with_profile_data(library, monkeypatch):
             f"/api/admin/profiles/{profile_id}/browse-filters",
             json={"filters": [{"platform": "naver", "age_rating": "전체 이용가"}]},
         )
-        client.put(
-            f"/api/admin/profiles/{profile_id}/time-windows",
-            json={"windows": [{"day_of_week": 0, "start_minute": 60, "end_minute": 120}]},
-        )
         # 프로필 쪽에서 진행률/읽음기록/설정을 남김
         client.put(
             f"/p/{original_token}/api/series/{series_id}/progress",
@@ -59,6 +55,11 @@ def admin_client_with_profile_data(library, monkeypatch):
         )
         client.put(
             f"/p/{original_token}/api/settings/sort_mode", json={"value": "title"}
+        )
+        # 접속 시간대는 프로필 진행률을 남긴 뒤에 건다 - 먼저 걸면 지금 시각이 허용 시간 밖일 때 진행률 저장이 막힌다
+        client.put(
+            f"/api/admin/profiles/{profile_id}/time-windows",
+            json={"windows": [{"day_of_week": 0, "start_minute": 60, "end_minute": 120}]},
         )
         # 대기중인 요청 내역도 하나 남김(다른 시리즈에 대한 요청이라고 가정 - series_id 재사용해도 무방)
         access_requests.create_request(profile_id, series_id)
