@@ -125,6 +125,21 @@ def resume_chapter_index(chapters: list, prog: dict | None) -> int:
     return index + 1 if finished and chapter_gaps.continues_after(chapters, index) else index
 
 
+def unread_only_detached(chapters: list, prog: dict | None, read_ids: set) -> bool:
+    """안 읽은 회차가 남아 있고, 그게 전부 이어보기 위치보다 뒤에서 끊긴 구간(chapter_gaps)에 있으면 True.
+
+    목록 카드의 안 읽은 회차 수 배지를 무채색으로 그리는 기준이다. 이어서 읽을 회차가 하나라도 남아 있으면
+    False - 끊긴 회차가 같이 남아 있어도 이어 읽을 게 있으니 평소 색을 쓴다. 사이드바가 연하게 칠하는 기준
+    (이어보기 구간보다 뒤)과 같은 판단이다.
+    """
+    unread_indexes = [i for i, chapter in enumerate(chapters) if chapter["id"] not in read_ids]
+    if not unread_indexes:
+        return False
+    segments = chapter_gaps.segment_numbers(chapters)
+    resume_segment = segments[resume_chapter_index(chapters, prog)]
+    return all(segments[i] > resume_segment for i in unread_indexes)
+
+
 def stopped_at_gap_chapter(chapters: list, prog: dict | None) -> dict | None:
     """회차 번호가 건너뛰기 직전 회차(chapter_gaps)를 끝까지 읽고 멈춘 상태면 그 회차를 돌려준다. 아니면 None.
 

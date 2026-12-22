@@ -187,3 +187,54 @@ def test_chapter_list_resume_moves_to_the_next_connected_chapter(client, library
     assert client.get(f"/api/series/{sid}/chapters").json()["resume_chapter_id"] == chapters[0]["id"]
     client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapters[1]["id"]})
     assert client.get(f"/api/series/{sid}/chapters").json()["resume_chapter_id"] == chapters[2]["id"]
+
+
+def _card(client):
+    return client.get("/api/series").json()[0]
+
+
+def test_card_flags_unread_chapters_that_are_all_cut_off_from_the_resume_point(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 1~3화를 모두 읽어 이어지는 구간에는 안 읽은 회차가 없고, 끊긴 7화만 남은 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+    for chapter in chapters[:3]:
+        client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
+
+    """WHEN 목록을 조회하면"""
+    card = _card(client)
+
+    """THEN 안 읽은 회차 수는 그대로 1이고, 남은 회차가 모두 끊긴 회차라는 표시가 붙는다(배지를 무채색으로 그리는 기준)"""
+    assert card["unread_count"] == 1
+    assert card["unread_only_detached"] is True
+
+
+def test_card_keeps_normal_badge_while_connected_unread_chapters_remain(client, library):
+    """GIVEN 1-2-3-7 웹툰에서 1화만 읽어 이어지는 구간에 안 읽은 회차(2, 3화)가 남은 상태"""
+    _add(library, 1, 2, 3, 7)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+    client.put(f"/api/series/{sid}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapters[0]["id"]})
+
+    """WHEN 목록을 조회하면"""
+    card = _card(client)
+
+    """THEN 끊긴 7화까지 합쳐 안 읽은 회차는 3개지만, 이어진 회차가 남아 있으니 끊김 표시는 없다"""
+    assert card["unread_count"] == 3
+    assert card["unread_only_detached"] is False
+
+
+def test_card_has_no_detached_flag_when_nothing_is_cut_off_or_nothing_is_unread(client, library):
+    """GIVEN 끊김이 없는 1-2-3 웹툰(전부 안 읽음)"""
+    _add(library, 1, 2, 3)
+    client.post("/api/rescan")
+    sid, chapters = _chapters(client)
+
+    """THEN 안 읽은 회차가 이어진 구간에 있으니 표시가 없다"""
+    assert _card(client)["unread_only_detached"] is False
+
+    """WHEN 전부 읽으면"""
+    client.put(f"/api/series/{sid}/read-state", json={"scope": "all", "read": True})
+
+    """THEN 안 읽은 회차가 없으니 역시 표시가 없다"""
+    assert _card(client)["unread_only_detached"] is False
