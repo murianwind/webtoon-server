@@ -79,6 +79,12 @@ def set_time_windows(profile_id: str, windows: list[dict]) -> None:
         conn.commit()
 
 
+def _end_minute(stored: int) -> int:
+    """예전 화면은 끝 00:00(자정)을 0으로 저장했다. 지금 화면 안내대로 그날 자정(1440)으로 읽는다 - 그대로 두면
+    `시작 <= 지금 <= 0`이라 그 요일이 하루 종일 막힌다. 옛 백업을 복원한 행도 여기서 함께 맞춰진다."""
+    return MINUTES_PER_DAY if stored == 0 else stored
+
+
 def get_time_windows(profile_id: str) -> list[dict]:
     with db.db_connection() as conn:
         rows = conn.execute(
@@ -86,7 +92,7 @@ def get_time_windows(profile_id: str) -> list[dict]:
             "ORDER BY day_of_week, start_minute",
             (profile_id,),
         ).fetchall()
-    return [{"day_of_week": r[0], "start_minute": r[1], "end_minute": r[2]} for r in rows]
+    return [{"day_of_week": r[0], "start_minute": r[1], "end_minute": _end_minute(r[2])} for r in rows]
 
 
 def is_within_allowed_time(profile_id: str, now: datetime | None = None) -> bool:
@@ -115,7 +121,7 @@ def export_all() -> list[dict]:
         rows = conn.execute(
             "SELECT profile_id, day_of_week, start_minute, end_minute FROM profile_time_windows"
         ).fetchall()
-    return [{"profile_id": r[0], "day_of_week": r[1], "start_minute": r[2], "end_minute": r[3]} for r in rows]
+    return [{"profile_id": r[0], "day_of_week": r[1], "start_minute": r[2], "end_minute": _end_minute(r[3])} for r in rows]
 
 
 def import_all(rows: list, conn=None) -> int:

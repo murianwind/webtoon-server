@@ -108,6 +108,21 @@ def test_window_can_end_at_midnight(profile_ctx):
     assert time_restrictions.is_within_allowed_time(ctx["profile_id"], now=datetime(2026, 1, 5, 18, 59)) is False
 
 
+def test_window_saved_by_old_screen_with_end_0000_means_midnight(profile_ctx):
+    """GIVEN 예전 화면이 끝 00:00을 0으로 저장한 월요일 19:00~00:00 행(옛 백업 복원 포함)"""
+    ctx = profile_ctx
+    time_restrictions.import_all(
+        [{"profile_id": ctx["profile_id"], "day_of_week": 0, "start_minute": 19 * 60, "end_minute": 0}]
+    )
+
+    """THEN 화면 안내대로 그날 자정까지로 읽어서, 월요일 20시에는 읽을 수 있고 12시에는 막힌다"""
+    assert time_restrictions.get_time_windows(ctx["profile_id"]) == [
+        {"day_of_week": 0, "start_minute": 19 * 60, "end_minute": 24 * 60}
+    ]
+    assert time_restrictions.is_within_allowed_time(ctx["profile_id"], now=datetime(2026, 1, 5, 20, 0)) is True
+    assert time_restrictions.is_within_allowed_time(ctx["profile_id"], now=datetime(2026, 1, 5, 12, 0)) is False
+
+
 # ── #57 쿠키 없는 요청은 기기로 등록하지 않음 ──────────────────────────────
 
 
@@ -129,6 +144,23 @@ def test_requests_without_a_device_cookie_do_not_use_up_device_slots(profile_ctx
     """THEN 화면은 쿠키를 받아 가며 열리지만 API는 막히고, 기기는 하나도 등록되지 않는다"""
     assert statuses == [(200, 403)] * 3
     assert devices.count_devices(ctx["profile_id"]) == 0
+
+
+def test_cookieless_device_request_is_refused_without_creating_a_request(profile_ctx):
+    """GIVEN 기기 2대가 이미 등록된 프로필"""
+    ctx = profile_ctx
+    for _ in range(2):
+        TestClient(ctx["app"]).get(f"/p/{ctx['token']}/api/series")
+
+    """WHEN 쿠키 없는 클라이언트가 기기 승인 요청 API를 바로 부르면"""
+    bot = TestClient(ctx["app"])
+    bot.cookies.clear()
+    r = bot.post(f"/p/{ctx['token']}/api/device/request")
+
+    """THEN 403 needs_cookie로 막히고 승인 요청은 생기지 않는다"""
+    assert r.status_code == 403
+    assert r.json()["status"] == "needs_cookie"
+    assert devices.list_pending_requests(ctx["profile_id"]) == []
 
 
 def test_browser_is_registered_when_it_comes_back_with_the_issued_cookie(profile_ctx):
