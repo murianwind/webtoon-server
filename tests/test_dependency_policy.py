@@ -35,3 +35,16 @@ def test_dependabot_watches_python_docker_and_actions():
     updates = {u["package-ecosystem"]: u for u in config["updates"]}
     assert {"pip", "docker", "github-actions"} <= set(updates)
     assert all(u["directory"] == "/" and u["schedule"]["interval"] for u in updates.values())
+
+
+def test_ci_tests_with_the_same_python_as_the_deployed_image():
+    """GIVEN 배포 이미지의 베이스(Dockerfile FROM python:X.Y)와 CI 테스트 워크플로"""
+    image_match = re.search(r"^FROM python:(\d+\.\d+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.MULTILINE)
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8"))
+    setup_steps = [step for step in workflow["jobs"]["test"]["steps"] if str(step.get("uses", "")).startswith("actions/setup-python")]
+
+    """THEN CI는 이미지와 같은 파이썬 버전으로 테스트한다(다르면 이미지에서만 깨지는 의존성을 놓친다)"""
+    assert image_match, "Dockerfile에서 python 베이스 이미지 버전을 찾지 못했습니다"
+    assert [str(step["with"]["python-version"]) for step in setup_steps] == [image_match.group(1)], (
+        "test.yml의 python-version을 Dockerfile의 베이스 이미지 버전과 맞추세요"
+    )

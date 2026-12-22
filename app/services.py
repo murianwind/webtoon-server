@@ -340,7 +340,9 @@ def _on_background_done(task: asyncio.Task) -> None:
         log.error("백그라운드 작업 중 오류 발생", exc_info=task.exception())
 
 
-def _spawn_background(coro) -> None:
+def spawn_background(coro) -> None:
+    """기다리는 쪽이 없는 백그라운드 작업을 띄운다. 이벤트 루프는 작업을 약한 참조로만 들고 있어서, asyncio.create_task의
+    반환값을 버리면 끝나기 전에 작업이 사라질 수 있다 - 여기서 참조를 끝날 때까지 들고 있고, 오류는 로그로 남긴다."""
     task = asyncio.ensure_future(coro)
     _background_tasks.add(task)
     task.add_done_callback(_on_background_done)
@@ -356,7 +358,7 @@ def _on_lane_done(lane: str, task: asyncio.Task) -> None:
         return  # 오류로 끝난 스캔은 결과가 불완전하니 후처리를 예약하지 않는다
     # 스캔 뒤 후처리(커버·겹침 사전계산)는 시작한 경로(수동/자동/초기/외부 연동)와 상관없이 여기서 한 번에 예약한다. 예전에는
     # 경로마다 따로 불러서, 외부 연동(start_background_scan)만 후처리를 건너뛰었다.
-    _spawn_background(_precompute_after_scan())
+    spawn_background(_precompute_after_scan())
 
 
 def _start_lane(lane: str) -> asyncio.Task:
@@ -652,7 +654,7 @@ async def refresh_series_folder(platform: str, series_ref: str) -> bool:
     finally:
         _refreshing_folders.discard(key)
     # 전체 재스캔과 같은 전역 락을 공유해서, 그쪽 커버 생성이 진행 중일 때 겹쳐 시작되지 않게 한다
-    asyncio.create_task(_run_precompute(lambda: precompute_one_cover_with_timeout(series_entry)))
+    spawn_background(_run_precompute(lambda: precompute_one_cover_with_timeout(series_entry)))
     return True
 
 

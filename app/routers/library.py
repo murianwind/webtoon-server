@@ -2,7 +2,6 @@
 라이브러리 스캔 트리거 + 시리즈 폴더 제외/재포함 관리 라우트.
 """
 
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends
@@ -98,7 +97,7 @@ async def include_series_folder(body: SeriesFolderRef):
     known = catalog.get_series(scan.make_id(body.platform, body.series))
     if known:
         known["excluded"] = False
-        asyncio.create_task(services.refresh_series_folder_in_background(body.platform, body.series))
+        services.spawn_background(services.refresh_series_folder_in_background(body.platform, body.series))
     else:
         await services.refresh_series_folder(body.platform, body.series)
     log.info(f"시리즈 폴더 다시 포함: {body.platform}/{body.series}")

@@ -4,11 +4,9 @@
 profile이 없는 요청(관리자)은 전부 404로 처리한다.
 """
 
-import asyncio
-
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import access_control, access_requests, catalog, covers, discord_notify, profiles
+from .. import access_control, access_requests, catalog, covers, discord_notify, profiles, services
 
 router = APIRouter()
 
@@ -77,7 +75,7 @@ async def request_access(series_id: str, request: Request):
 
     # 이미 대기 중인 요청을 다시 보내면 새로 만들지 않으므로 알림도 보내지 않는다(같은 알림이 반복되지 않게)
     if access_requests.create_request(profile["id"], series_id):
-        asyncio.create_task(
+        services.spawn_background(
             discord_notify.send(f"📬 '{profile['name']}' 프로필이 '{series['title']}' 공개를 요청했습니다.")
         )
     return {"ok": True}
