@@ -34,7 +34,7 @@ def init_schema() -> None:
         conn.close()
 
 
-def create_request(profile_id: str, series_id: str) -> None:
+def create_request(profile_id: str, series_id: str) -> bool:
     """새 요청을 만든다. 이미 같은 (프로필, 시리즈) 요청이 있으면(대기중이든 거부든)
     새로 만들지 않고 그대로 둔다 - 거부된 걸 사용자가 다시 눌러서 관리자 알림을
     반복시키는 걸 막기 위함(거부됨 상태에서는 버튼 자체가 비활성화되니 정상 사용에선
@@ -45,12 +45,13 @@ def create_request(profile_id: str, series_id: str) -> None:
             (profile_id, series_id),
         ).fetchone()
         if existing:
-            return
+            return False
         conn.execute(
             "INSERT INTO access_requests (profile_id, series_id, status, requested_at) VALUES (?, ?, ?, ?)",
             (profile_id, series_id, STATUS_PENDING, db.utc_now_iso()),
         )
         conn.commit()
+    return True  # 새로 만들었을 때만 True - 호출하는 쪽은 이때만 관리자에게 알린다
 
 
 def get_request_status(profile_id: str, series_id: str) -> str | None:

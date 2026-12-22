@@ -213,6 +213,22 @@ const PROFILE_TOKEN = (() => {
 })();
 const IS_PROFILE_VIEW = PROFILE_TOKEN !== null;
 
+// 서버가 준 값(시리즈·회차 이름, info.xml 내용, 기기 이름 등)을 innerHTML 문자열에 넣을 때 쓴다. 폴더 이름이나 info.xml,
+// User-Agent에 마크업이 들어 있어도 글자로만 보이게 한다(HTML로 해석되면 그 화면에서 스크립트가 실행될 수 있다).
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// 원작 링크처럼 주소로 쓰는 값은 http/https만 받는다(javascript: 같은 주소가 링크가 되지 않게). 아니면 null.
+function safeHttpUrl(value) {
+  try {
+    const url = new URL(String(value), location.href);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 if (IS_PROFILE_VIEW) {
   const _originalFetch = window.fetch.bind(window);
   window.fetch = (url, options) => {
@@ -554,14 +570,14 @@ function render() {
     card.dataset.seriesId = s.id; // 리더에서 돌아올 때 스크롤 위치를 맞출 기준 카드를 찾는 데 쓴다
     card.innerHTML = `
       <div class="cover-wrap">
-        <span class="platform-tag">${s.platform}</span>
+        <span class="platform-tag">${esc(s.platform)}</span>
         ${s.unread_count > 0 ? `<span class="unread-badge${s.unread_only_detached ? " detached" : ""}">${s.unread_count}</span>` : ""}
-        <img src="${s.cover_url}" alt="${s.title}" loading="lazy">
+        <img src="${esc(s.cover_url)}" alt="${esc(s.title)}" loading="lazy">
         <button class="chapter-list-toggle" title="회차 목록" aria-label="회차 목록">≡</button>
         <button class="select-toggle" title="선택(읽음 상태 관리·목록 이동)" aria-label="선택(읽음 상태 관리·목록 이동)">${isSelected ? "●" : "○"}</button>
       </div>
-      <div class="title">${s.title}</div>
-      <div class="chapter-count">${s.progress_display}</div>
+      <div class="title">${esc(s.title)}</div>
+      <div class="chapter-count">${esc(s.progress_display)}</div>
     `;
     card.querySelector(".select-toggle").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -948,11 +964,20 @@ function renderActionPanel() {
 }
 
 async function putReadState(seriesId, body) {
-  await fetch(`/api/series/${encodeURIComponent(seriesId)}/read-state`, {
+  return fetch(`/api/series/${encodeURIComponent(seriesId)}/read-state`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+const OUTSIDE_READING_TIME_MESSAGE = "허용 시간에만 바꿀 수 있어요";
+
+// 프로필의 접속 가능 시간 밖이라 서버가 읽음 표시 변경을 거절한 응답인지(리더 차단과 같은 403 + reason)
+async function isOutsideReadingTime(res) {
+  if (res.status !== 403) return false;
+  const body = await res.clone().json().catch(() => ({}));
+  return Boolean(body.detail && body.detail.reason === "outside_allowed_reading_time");
 }
 
 function selectAllVisible() {
@@ -974,9 +999,12 @@ async function onActionButton(act) {
   if (act === "select-all") return selectAllVisible();
   if (act === "move") return moveSelected();
   const read = act === "all-read";
-  await Promise.all(
-    [...selectedIds].map((id) => putReadState(id, { scope: "all", read }))
+  const responses = await Promise.all(
+    [...selectedIds].map((id) => putReadState(id, { scope: "all", read }).catch(() => null))
   );
+  // 시간 밖이라 하나라도 막혔으면 한 번만 알린다(선택은 해제하고 목록은 서버 상태대로 다시 그린다)
+  const blocked = await Promise.all(responses.map((res) => (res ? isOutsideReadingTime(res) : false)));
+  if (blocked.some(Boolean)) showToast(OUTSIDE_READING_TIME_MESSAGE);
   clearSelection();
   await load();
 }
@@ -1249,10 +1277,10 @@ function renderBrowseGrid(items) {
     const buttonDisabled = item.request_status !== null;
     card.innerHTML = `
       <div class="cover-wrap">
-        <span class="platform-tag">${item.platform}</span>
-        <img src="${item.cover_url}" alt="${item.title}" loading="lazy">
+        <span class="platform-tag">${esc(item.platform)}</span>
+        <img src="${esc(item.cover_url)}" alt="${esc(item.title)}" loading="lazy">
       </div>
-      <div class="title">${item.title}</div>
+      <div class="title">${esc(item.title)}</div>
       <div class="browse-card-actions">
         <button class="browse-info-btn" title="정보 보기">ℹ</button>
         <button class="browse-request-btn" ${buttonDisabled ? "disabled" : ""}>${buttonLabel}</button>
@@ -1517,7 +1545,7 @@ function createFolderRow(f, included) {
   const action = included ? "exclude" : "include";
   const label = included ? "제외" : "다시 추가";
   row.innerHTML = `
-    <span class="lib-name">${folderLabel(f)}</span>
+    <span class="lib-name">${esc(folderLabel(f))}</span>
     <button class="lib-action-btn${included ? "" : " add"}" data-action="${action}">${label}</button>
   `;
   const btn = row.querySelector("button");
@@ -1782,7 +1810,7 @@ function renderChapterRowStatus(row, ch) {
   const statusText = ch.read ? "읽음" : ch.reading ? "읽는 중" : "";
   const statusClass = ch.read ? "read" : ch.reading ? "reading" : "";
   row.innerHTML = `
-    <span class="sidebar-row-label">${ch.label}</span>
+    <span class="sidebar-row-label">${esc(ch.label)}</span>
     <span class="sidebar-row-status${statusClass ? " " + statusClass : ""}">${statusText}</span>
   `;
 }
@@ -1817,6 +1845,10 @@ async function toggleChapterReadState(series, ch) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scope: "chapter", read: !ch.read, chapter_id: ch.id }),
     });
+    if (await isOutsideReadingTime(res)) {
+      showToast(OUTSIDE_READING_TIME_MESSAGE);
+      return;
+    }
     if (!res.ok) throw new Error("toggle failed");
     // 이 회차 하나만이 아니라 앞뒤 여러 회차의 상태가 같이 바뀌었을 수 있으니,
     // 사이드바 전체를 다시 불러와서 정확하게 다시 그린다.
@@ -1837,9 +1869,9 @@ function formatNotesRow(notes) {
   // 콜론이 없는 자유 텍스트면 그냥 원문 그대로 보여준다.
   const match = notes.match(/^([^:：]{1,10})[:：]\s*(.+)$/s);
   if (match) {
-    return `<div class="series-info-row"><b>${match[1].trim()}</b> ${match[2].trim()}</div>`;
+    return `<div class="series-info-row"><b>${esc(match[1].trim())}</b> ${esc(match[2].trim())}</div>`;
   }
-  return `<div class="series-info-row">${notes}</div>`;
+  return `<div class="series-info-row">${esc(notes)}</div>`;
 }
 
 async function renderSeriesInfoPanel(seriesId) {
@@ -1856,14 +1888,15 @@ async function renderSeriesInfoPanel(seriesId) {
   }
 
   const rows = [];
-  if (info.writer) rows.push(`<div class="series-info-row"><b>작가</b> ${info.writer}</div>`);
-  if (info.cover_artist) rows.push(`<div class="series-info-row"><b>그림</b> ${info.cover_artist}</div>`);
+  if (info.writer) rows.push(`<div class="series-info-row"><b>작가</b> ${esc(info.writer)}</div>`);
+  if (info.cover_artist) rows.push(`<div class="series-info-row"><b>그림</b> ${esc(info.cover_artist)}</div>`);
   if (info.notes) rows.push(formatNotesRow(info.notes));
-  if (info.genre) rows.push(`<div class="series-info-row"><b>장르</b> ${info.genre}</div>`);
-  if (info.age_rating) rows.push(`<div class="series-info-row"><b>연령등급</b> ${info.age_rating}</div>`);
-  if (info.summary) rows.push(`<div class="series-info-summary">${info.summary.replace(/\s*\n\s*/g, " ").trim()}</div>`);
-  if (info.web_url) {
-    chapterSidebarOrigin.href = info.web_url;
+  if (info.genre) rows.push(`<div class="series-info-row"><b>장르</b> ${esc(info.genre)}</div>`);
+  if (info.age_rating) rows.push(`<div class="series-info-row"><b>연령등급</b> ${esc(info.age_rating)}</div>`);
+  if (info.summary) rows.push(`<div class="series-info-summary">${esc(info.summary.replace(/\s*\n\s*/g, " ").trim())}</div>`);
+  const originUrl = info.web_url ? safeHttpUrl(info.web_url) : null;
+  if (originUrl) {
+    chapterSidebarOrigin.href = originUrl;
     chapterSidebarOrigin.hidden = false;
   }
 
@@ -1975,7 +2008,7 @@ async function refreshDevicesList() {
     row.className = "lib-row";
     const lastSeen = new Date(device.last_seen_at).toLocaleString("ko-KR");
     row.innerHTML = `
-      <span class="lib-name">${simplifyDeviceLabel(device.label)} <span class="profile-allowed-count">마지막 접속: ${lastSeen}</span></span>
+      <span class="lib-name">${esc(simplifyDeviceLabel(device.label))} <span class="profile-allowed-count">마지막 접속: ${esc(lastSeen)}</span></span>
       <button class="lib-action-btn">삭제</button>
     `;
     row.querySelector(".lib-action-btn").addEventListener("click", async () => {
@@ -2002,7 +2035,7 @@ async function refreshProfilesList() {
       ? `<span class="profile-pending-badge device">기기 ${profile.pending_device_request_count}</span>`
       : "";
     row.innerHTML = `
-      <span class="lib-name">${profile.name}${badge}${deviceBadge} <span class="profile-allowed-count">허용 ${profile.allowed_count}개</span></span>
+      <span class="lib-name">${esc(profile.name)}${badge}${deviceBadge} <span class="profile-allowed-count">허용 ${profile.allowed_count}개</span></span>
       <button class="lib-action-btn">편집</button>
     `;
     row.querySelector(".lib-action-btn").addEventListener("click", () => openProfileEditor(profile.id));
@@ -2090,10 +2123,10 @@ function renderProfileBrowseFilters(currentFilters) {
     const checkboxes = values
       .map((value, i) => {
         const checked = currentSet.has(`${platform}::${value}`) ? "checked" : "";
-        return `<label><input type="checkbox" data-platform="${platform}" data-age="${value}" ${checked}> ${labels[i]}</label>`;
+        return `<label><input type="checkbox" data-platform="${esc(platform)}" data-age="${esc(value)}" ${checked}> ${esc(labels[i])}</label>`;
       })
       .join("");
-    group.innerHTML = `<div class="profile-filter-platform">${platform}</div>${checkboxes}`;
+    group.innerHTML = `<div class="profile-filter-platform">${esc(platform)}</div>${checkboxes}`;
     container.appendChild(group);
   }
 }
@@ -2166,7 +2199,7 @@ function renderProfileRequests(requests, profileId) {
     const row = document.createElement("div");
     row.className = "lib-row";
     row.innerHTML = `
-      <span class="lib-name">${series ? series.title : req.series_id}</span>
+      <span class="lib-name">${esc(series ? series.title : req.series_id)}</span>
       <button class="lib-action-btn add" data-action="approve">허용</button>
       <button class="lib-action-btn" data-action="reject">거부</button>
     `;
@@ -2200,7 +2233,7 @@ function renderProfileDeviceRequests(deviceRequests, profileId) {
     row.className = "lib-row";
     const requestedAt = new Date(req.requested_at).toLocaleString("ko-KR");
     row.innerHTML = `
-      <span class="lib-name">${simplifyDeviceLabel(req.label)} <span class="profile-allowed-count">요청: ${requestedAt}</span></span>
+      <span class="lib-name">${esc(simplifyDeviceLabel(req.label))} <span class="profile-allowed-count">요청: ${esc(requestedAt)}</span></span>
       <button class="lib-action-btn add" data-action="approve">승인</button>
       <button class="lib-action-btn" data-action="reject">거부</button>
     `;
@@ -2220,9 +2253,9 @@ function populateProfileSeriesFilterOptions() {
   const platformSelect = document.getElementById("profileSeriesPlatformFilter");
   const ageSelect = document.getElementById("profileSeriesAgeFilter");
   const platforms = [...new Set(profileSeriesCatalogCache.map((s) => s.platform))].sort();
-  platformSelect.innerHTML = `<option value="">플랫폼 전체</option>` + platforms.map((p) => `<option value="${p}">${p}</option>`).join("");
+  platformSelect.innerHTML = `<option value="">플랫폼 전체</option>` + platforms.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
   const ages = [...new Set(profileSeriesCatalogCache.map((s) => s.age_rating).filter(Boolean))].sort();
-  ageSelect.innerHTML = `<option value="">연령 전체</option>` + ages.map((a) => `<option value="${a}">${a}</option>`).join("");
+  ageSelect.innerHTML = `<option value="">연령 전체</option>` + ages.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
 }
 
 function renderProfileSeriesChecklist() {
@@ -2252,7 +2285,7 @@ function renderProfileSeriesChecklist() {
     label.className = "profile-series-checkbox-row";
     const checked = allowedIds.has(series.id) ? "checked" : "";
     const sub = [series.platform, series.age_rating || "정보없음"].join(" · ");
-    label.innerHTML = `<input type="checkbox" value="${series.id}" ${checked}> ${series.title} <span class="profile-series-sub">${sub}</span>`;
+    label.innerHTML = `<input type="checkbox" value="${esc(series.id)}" ${checked}> ${esc(series.title)} <span class="profile-series-sub">${esc(sub)}</span>`;
     container.appendChild(label);
   }
 }

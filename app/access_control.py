@@ -71,6 +71,26 @@ def ensure_reading_time_allowed(profile: dict | None, series_id: str, chapter_id
     raise HTTPException(403, {"reason": "outside_allowed_reading_time", "windows": windows})
 
 
+def ensure_progress_change_allowed(profile: dict | None, series_id: str, chapter_id: str | None) -> None:
+    """
+    접속 가능 시간대 밖에서 진행률·읽음 상태를 바꾸는 요청을 거른다. 관리자(profile=None)와 허용 시간 안은 항상 통과.
+
+    시간 밖에서도 리더는 "이어보기 포인터가 가리키는 회차"만은 계속 보여주므로(ensure_reading_time_allowed),
+    진행률 저장이나 읽음 처리로 포인터를 다른 회차로 옮길 수 있으면 원하는 회차를 골라 읽을 수 있게 된다.
+    그래서 시간 밖에서는 지금 읽던 회차 자체에 대한 변경만 받는다. chapter_id가 None이면(전체 읽음/안읽음처럼
+    포인터를 다른 회차로 옮기는 변경) 시간 밖에서는 항상 막는다. 응답은 리더 차단과 같은 403 형식이다.
+    """
+    if profile is None:
+        return
+    if profile_time_restrictions.is_within_allowed_time(profile["id"]):
+        return
+    prog = profile_progress.get_progress(profile["id"], series_id)
+    if chapter_id is not None and prog and prog["chapter_id"] == chapter_id:
+        return
+    windows = profile_time_restrictions.get_time_windows(profile["id"])
+    raise HTTPException(403, {"reason": "outside_allowed_reading_time", "windows": windows})
+
+
 def get_progress(profile: dict | None, series_id: str) -> dict | None:
     if profile is None:
         return db.get_progress(series_id)

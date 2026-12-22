@@ -17,6 +17,9 @@ import sqlite3
 from . import db
 
 MAX_DEVICES_PER_PROFILE = 2
+# 한 프로필에 동시에 쌓일 수 있는 기기 승인 대기 요청 수. 공유 링크만 있으면 쿠키를 바꿔 가며 계속 요청할 수 있어서,
+# 상한이 없으면 대기 목록과 알림이 끝없이 늘어난다. 가족이 기기를 바꾸는 정도로는 닿지 않을 값이다.
+MAX_PENDING_DEVICE_REQUESTS_PER_PROFILE = 5
 PROFILE_DEVICE_COOKIE_NAME = "webtoon_profile_device"
 PROFILE_DEVICE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365  # 접속마다 이 값으로 다시 연장(롤링)
 
@@ -151,9 +154,14 @@ def _remove_oldest_device(profile_id: str) -> None:
             conn.commit()
 
 
-def create_pending_request(profile_id: str, device_id: str, label: str) -> None:
-    """이미 같은 (프로필, 기기) 대기 요청이 있으면 그대로 두고 새로 안 만든다 - 요청
-    화면을 닫았다가 같은 기기로 다시 들어와도 중복 요청이 안 쌓이게."""
+class TooManyPendingRequests(Exception):
+    """이 프로필의 승인 대기 요청이 이미 상한(MAX_PENDING_DEVICE_REQUESTS_PER_PROFILE)만큼 쌓여 있다."""
+
+
+def create_pending_request(profile_id: str, device_id: str, label: str) -> bool:
+    """대기 요청을 새로 만들었으면 True. 이미 같은 (프로필, 기기) 대기 요청이 있으면 그대로 두고 False - 요청
+    화면을 닫았다가 같은 기기로 다시 들어와도 중복 요청과 중복 알림이 안 쌓이게. 새 기기인데 대기 요청이 이미
+    상한만큼 있으면 TooManyPendingRequests(관리자가 승인/거부해서 줄이기 전까지는 더 받지 않는다)."""
     stored_id = hash_device_id(device_id)
     with db.db_connection() as conn:
         existing = conn.execute(
@@ -161,12 +169,18 @@ def create_pending_request(profile_id: str, device_id: str, label: str) -> None:
             (profile_id, stored_id),
         ).fetchone()
         if existing:
-            return
+            return False
+        (pending_count,) = conn.execute(
+            "SELECT COUNT(*) FROM profile_device_requests WHERE profile_id = ?", (profile_id,)
+        ).fetchone()
+        if pending_count >= MAX_PENDING_DEVICE_REQUESTS_PER_PROFILE:
+            raise TooManyPendingRequests
         conn.execute(
             "INSERT INTO profile_device_requests (profile_id, device_id, label, requested_at) VALUES (?, ?, ?, ?)",
             (profile_id, stored_id, label, db.utc_now_iso()),
         )
         conn.commit()
+    return True
 
 
 def _pending_row(profile_id: str, stored_id: str) -> dict | None:

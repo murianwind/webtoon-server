@@ -223,6 +223,7 @@ async def save_progress(series_id: str, body: ProgressIn, request: Request):
     idx = next((i for i, ch in enumerate(chapters) if ch["id"] == body.chapter_id), None)
     if idx is None:
         raise HTTPException(404, "chapter not found in series")
+    access_control.ensure_progress_change_allowed(profile, series_id, body.chapter_id)
     # 스크롤로 여기까지 왔다는 건 이 앞 회차는 다 지나왔다는 뜻이니 명시적으로 읽음 기록
     # (지금 보고 있는 회차 자체는 "읽는 중"이지 "읽음"이 아니므로 제외)
     access_control.mark_chapters_read(profile, series_id, [ch["id"] for ch in chapters[:idx]])
@@ -261,6 +262,7 @@ def set_read_state(series_id: str, body: ReadStateIn, request: Request):
         raise HTTPException(404, "no chapters")
 
     if body.scope == "all":
+        access_control.ensure_progress_change_allowed(profile, series_id, None)  # 포인터를 다른 회차로 옮기는 변경
         if body.read:
             access_control.mark_chapters_read(profile, series_id, [ch["id"] for ch in chapters])
             last = chapters[-1]
@@ -274,6 +276,8 @@ def set_read_state(series_id: str, body: ReadStateIn, request: Request):
         idx = next((i for i, ch in enumerate(chapters) if ch["id"] == body.chapter_id), None)
         if idx is None:
             raise HTTPException(404, "chapter not found in series")
+        # 읽음은 그 회차까지라 포인터가 그 회차에 머물지만, 안읽음은 포인터를 앞 회차로 당길 수 있다
+        access_control.ensure_progress_change_allowed(profile, series_id, body.chapter_id if body.read else None)
 
         prog = access_control.get_progress(profile, series_id)
         current_index = services.resolve_read_index(chapters, prog)
@@ -370,6 +374,7 @@ def toggle_chapter_read(series_id: str, chapter_id: str, request: Request):
     idx = next((i for i, chapter in enumerate(chapters) if chapter["id"] == chapter_id), None)
     if idx is None:
         raise HTTPException(404, "chapter not found in series")
+    access_control.ensure_progress_change_allowed(profile, series_id, chapter_id)
 
     read_ids = access_control.get_read_chapter_ids(profile, series_id)
     prog = access_control.get_progress(profile, series_id)
