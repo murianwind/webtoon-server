@@ -48,7 +48,7 @@ def test_list_card_and_series_panel_show_markup_as_text(markup_site, page: Page)
     expect(page.locator("#chapterSidebarList")).to_contain_text("<img src=y")
 
     """THEN 마크업은 글자 그대로 보이고, 요소로 만들어지거나 스크립트가 실행되지 않는다"""
-    assert page.locator("#grid img[src='x'], #chapterSidebarInfo img, #chapterSidebarInfo b, #chapterSidebarList img").count() == 0
+    assert page.locator("#grid img[src='x'], #chapterSidebarInfo img, .series-info-summary b, #chapterSidebarList img").count() == 0
     _no_script_ran(page)
 
     """AND javascript: 원작 주소는 링크로 만들지 않는다"""
