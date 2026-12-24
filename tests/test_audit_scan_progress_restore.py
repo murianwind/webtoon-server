@@ -229,6 +229,8 @@ def test_unread_state_survives_backup_and_restore(client, library):
 
 
 def _two_chapter_series(client, library):
+    # 재스캔 뒤의 백그라운드 사전계산이 같은 회차 쌍을 먼저 캐시에 넣으면 아래 테스트들의 전제(캐시 없음/지정한 값)가 깨진다
+    db.set_setting("overlap_precompute_enabled", "false")
     make_chapter_zip(str(library / "naver" / "겹침웹툰" / "001.zip"))
     make_chapter_zip(str(library / "naver" / "겹침웹툰" / "003.zip"))
     client.post("/api/rescan")
