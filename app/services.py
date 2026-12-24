@@ -496,7 +496,7 @@ def seconds_until_next_rescan() -> float:
     숫자(예: "300")면 RESCAN_INTERVAL_SECONDS와 똑같이 "몇 초 간격"으로 해석하고,
     숫자가 아니면 크론 표현식(예: "0 3 * * *" = 매일 새벽 3시)으로 해석해서 다음
     실행 시각까지 남은 초를 돌려준다. 크론 표현식이 잘못됐으면 croniter가 예외를
-    던지는데, 이건 호출하는 쪽(auto_rescan_loop)에서 잡아서 기본 주기로 대체한다.
+    던지는데, 이건 호출하는 쪽(auto_rescan_loop)에서 잡아서 기본 주기로 대체한다(기본 주기가 0 이하면 자동 재스캔을 끈다).
 
     크론 표현식은 ";"나 줄바꿈으로 여러 개를 이어 쓸 수 있고, 그중 가장 가까운 다음 시각을
     쓴다. 크론 한 줄은 분 필드와 시 필드가 독립적으로 곱해져서 "00:40, 03:47, 06:55"처럼
@@ -536,7 +536,14 @@ async def auto_rescan_loop() -> None:
             wait_seconds = seconds_until_next_rescan()
         except Exception:
             # 크론 표현식이 잘못 입력된 경우 등 - 서버가 죽거나 재스캔이 아예 멈추면
-            # 안 되니, 기본 주기로 대체해서 계속 동작하게 한다.
+            # 안 되니, 기본 주기로 대체해서 계속 동작하게 한다. 다만 기본 주기가 0 이하(끔)면
+            # 대체할 주기가 없다 - 그대로 쓰면 대기 없이 재스캔이 무한 반복되므로 자동 재스캔을 끝낸다.
+            if RESCAN_INTERVAL_SECONDS <= 0:
+                log.exception(
+                    f"RESCAN_SCHEDULE 값이 올바르지 않고({RESCAN_SCHEDULE!r}) "
+                    f"RESCAN_INTERVAL_SECONDS가 {RESCAN_INTERVAL_SECONDS}라 자동 재스캔을 끕니다"
+                )
+                return
             log.exception(
                 f"RESCAN_SCHEDULE 값이 올바르지 않아({RESCAN_SCHEDULE!r}) "
                 f"기본 주기({RESCAN_INTERVAL_SECONDS}초)로 대체합니다"

@@ -3,7 +3,12 @@ RESCAN_SCHEDULE(추가 옵션 - 숫자면 간격, 크론 표현식이면 그 일
 비어있으면 기존 RESCAN_INTERVAL_SECONDS 동작이 그대로 유지되어야 한다.
 """
 
+import asyncio
+import logging
 from datetime import datetime
+from unittest.mock import patch
+
+import pytest
 
 from app import services
 
@@ -117,6 +122,32 @@ def test_auto_rescan_loop_falls_back_and_keeps_running_on_invalid_cron(library, 
     """THEN 크론 파싱이 계속 실패해도(예외를 삼키고) 기본 주기로 대체해서 재스캔
     자체는 계속 반복 실행된다 - 서버가 멈추거나 죽지 않는다"""
     assert scan_count["n"] >= 2
+
+
+@pytest.mark.parametrize("interval", [0, -1])
+def test_auto_rescan_loop_stops_on_invalid_cron_when_interval_is_off(library, monkeypatch, caplog, interval):
+    """GIVEN RESCAN_SCHEDULE이 잘못됐고 RESCAN_INTERVAL_SECONDS는 0 이하(끔)인 상황"""
+    monkeypatch.setattr(services, "RESCAN_SCHEDULE", "이건 크론도 숫자도 아님")
+    monkeypatch.setattr(services, "RESCAN_INTERVAL_SECONDS", interval)
+    scan_count = {"n": 0}
+
+    async def fake_scan():
+        scan_count["n"] += 1
+        return {}, {}
+
+    async def run_loop():
+        with patch("app.services.scan_all_platforms_incrementally", fake_scan), patch("app.services.log_scan_result"):
+            await asyncio.wait_for(services.auto_rescan_loop(), timeout=1)
+
+    """WHEN 자동 재스캔 루프를 돌리면"""
+    with caplog.at_level(logging.ERROR, logger="webtoon-server"):
+        asyncio.run(run_loop())
+
+    """THEN 루프는 쉬지 않고 반복하지 않고 바로 끝나며(재스캔 0번), 이유를 오류 로그로 한 번 남긴다"""
+    assert scan_count["n"] == 0
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "자동 재스캔을 끕니다" in errors[0]
 
 
 # ---------------------------------------------------------------------------
