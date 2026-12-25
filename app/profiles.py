@@ -194,10 +194,13 @@ def get_blocked_series_ids(profile_id: str) -> set[str]:
     return {r[0] for r in rows}
 
 
-def is_browsable(series: dict, profile_id: str) -> bool:
+def is_browsable(series: dict, profile_id: str, blocked_ids: set[str] | None = None) -> bool:
     """이 시리즈를 그 프로필의 "둘러보기"에 보여도 되는지: 연령 필터(플랫폼별)를 통과하고 차단되지 않았어야 한다.
-    둘러보기 목록, 요청, 표지/정보 미리보기(access_control.ensure_series_previewable)가 같은 판단을 쓴다."""
-    if series["id"] in get_blocked_series_ids(profile_id):
+    둘러보기 목록, 요청, 표지/정보 미리보기(access_control.ensure_series_previewable)가 같은 판단을 쓴다.
+    여러 시리즈를 훑는 호출은 blocked_ids를 한 번만 읽어 넘긴다."""
+    if blocked_ids is None:
+        blocked_ids = get_blocked_series_ids(profile_id)
+    if series["id"] in blocked_ids:
         return False
     info = series.get("info") or {}
     age_rating = info.get("age_rating") or NO_AGE_RATING

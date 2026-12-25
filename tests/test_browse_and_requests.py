@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import access_requests, auth, profiles
 from conftest import make_chapter_zip
+import app.main as main_module
 
 
 @pytest.fixture
@@ -131,6 +132,36 @@ def test_blocking_an_allowed_series_removes_it_and_saving_allowed_does_not_bring
     """AND 차단된 시리즈를 허용 목록에 담아 저장해도 허용되지 않는다(차단이 우선)"""
     admin.put(f"/api/admin/profiles/{profile_id}/allowed-series", json={"series_ids": [series_id]})
     assert profiles.get_allowed_series_ids(profile_id) == set()
+
+
+def test_admin_can_read_the_blocked_list_and_mixed_save_keeps_only_unblocked(browse_setup):
+    """GIVEN 차단한 시리즈 하나"""
+    admin, profile_id, series_id = browse_setup["admin"], browse_setup["profile_id"], browse_setup["series_id"]
+    _decide(browse_setup, "block")
+    assert admin.get(f"/api/admin/profiles/{profile_id}/blocked-series").json() == [series_id]
+
+    """WHEN 차단한 것과 아닌 것을 함께 허용 목록으로 저장하면"""
+    admin.put(f"/api/admin/profiles/{profile_id}/allowed-series", json={"series_ids": [series_id, "other"]})
+
+    """THEN 아닌 것만 허용되고 차단은 유지된다"""
+    assert profiles.get_allowed_series_ids(profile_id) == {"other"}
+    assert profiles.get_blocked_series_ids(profile_id) == {series_id}
+
+
+def test_server_start_moves_old_rejected_records(browse_setup):
+    """GIVEN DB에 예전 "거부됨" 기록이 있는 상태"""
+    profile_id, series_id = browse_setup["profile_id"], browse_setup["series_id"]
+    access_requests.import_all(
+        [{"profile_id": profile_id, "series_id": series_id, "status": "rejected", "requested_at": "t"}]
+    )
+
+    """WHEN 서버가 시작되면"""
+    with TestClient(main_module.app):
+        pass
+
+    """THEN 차단 목록으로 옮겨지고 기록은 지워진다"""
+    assert profiles.get_blocked_series_ids(profile_id) == {series_id}
+    assert access_requests.list_requests_for_profile(profile_id) == []
 
 
 def test_blocked_series_survives_backup_and_restore(browse_setup):

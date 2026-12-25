@@ -30,10 +30,11 @@ def browse(request: Request):
     allowed_ids = profiles.get_allowed_series_ids(profile["id"])
 
     result = []
+    blocked_ids = profiles.get_blocked_series_ids(profile["id"])
     for series in catalog.get_series_map().values():
         if series["id"] in allowed_ids:
             continue
-        if not profiles.is_browsable(series, profile["id"]):
+        if not profiles.is_browsable(series, profile["id"], blocked_ids):
             continue
 
         status = access_requests.get_request_status(profile["id"], series["id"])

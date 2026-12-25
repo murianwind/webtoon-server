@@ -2061,10 +2061,11 @@ async function createNewProfile() {
 
 async function openProfileEditor(profileId) {
   editingProfileId = profileId;
-  const [profilesRes, filtersRes, allowedRes, requestsRes, timeWindowsRes, deviceRequestsRes] = await Promise.all([
+  const [profilesRes, filtersRes, allowedRes, blockedRes, requestsRes, timeWindowsRes, deviceRequestsRes] = await Promise.all([
     fetch("/api/admin/profiles"),
     fetch(`/api/admin/profiles/${profileId}/browse-filters`),
     fetch(`/api/admin/profiles/${profileId}/allowed-series`),
+    fetch(`/api/admin/profiles/${profileId}/blocked-series`),
     fetch(`/api/admin/profiles/${profileId}/requests`),
     fetch(`/api/admin/profiles/${profileId}/time-windows`),
     fetch(`/api/admin/profiles/${profileId}/device-requests`),
@@ -2073,6 +2074,7 @@ async function openProfileEditor(profileId) {
   const profile = profilesList.find((p) => p.id === profileId);
   const browseFilters = await filtersRes.json();
   const allowedIds = new Set(await allowedRes.json());
+  const blockedIds = await blockedRes.json();
   const requests = await requestsRes.json();
   const timeWindows = await timeWindowsRes.json();
   const deviceRequests = await deviceRequestsRes.json();
@@ -2101,6 +2103,7 @@ async function openProfileEditor(profileId) {
   // renderProfileSeriesChecklist()가 병합할 대상이 하나도 없게 한다.
   allowedListContainer.innerHTML = "";
   allowedListContainer.dataset.allowed = JSON.stringify([...allowedIds]);
+  allowedListContainer.dataset.blocked = JSON.stringify(blockedIds);
   renderProfileSeriesChecklist();
 
   document.getElementById("profileEditPanel").classList.add("open");
@@ -2298,13 +2301,15 @@ function renderProfileSeriesChecklist() {
   // 안에서는(허용/비허용 각각) 원래(플랫폼·제목) 순서가 그대로 유지된다.
   list = [...list].sort((a, b) => (allowedIds.has(b.id) ? 1 : 0) - (allowedIds.has(a.id) ? 1 : 0));
 
+  const blockedIds = new Set(JSON.parse(container.dataset.blocked || "[]"));
   container.innerHTML = "";
   for (const series of list) {
     const label = document.createElement("label");
     label.className = "profile-series-checkbox-row";
     const checked = allowedIds.has(series.id) ? "checked" : "";
-    const sub = [series.platform, series.age_rating || "정보없음"].join(" · ");
-    label.innerHTML = `<input type="checkbox" value="${esc(series.id)}" ${checked}> ${esc(series.title)} <span class="profile-series-sub">${esc(sub)}</span>`;
+    const blocked = blockedIds.has(series.id);
+    const sub = [series.platform, series.age_rating || "정보없음", ...(blocked ? ["차단됨"] : [])].join(" · ");
+    label.innerHTML = `<input type="checkbox" value="${esc(series.id)}" ${checked} ${blocked ? "disabled" : ""}> ${esc(series.title)} <span class="profile-series-sub">${esc(sub)}</span>`;
     container.appendChild(label);
   }
 }

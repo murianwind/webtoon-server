@@ -182,6 +182,13 @@ class AllowedSeriesIn(BaseModel):
     series_ids: list[str]
 
 
+@router.get("/api/admin/profiles/{profile_id}/blocked-series")
+def get_blocked_series(profile_id: str):
+    if profiles.get_profile(profile_id) is None:
+        raise HTTPException(404, "profile not found")
+    return sorted(profiles.get_blocked_series_ids(profile_id))
+
+
 @router.put("/api/admin/profiles/{profile_id}/allowed-series")
 def set_allowed_series(profile_id: str, body: AllowedSeriesIn):
     if profiles.get_profile(profile_id) is None:
