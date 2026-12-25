@@ -35,13 +35,13 @@ def pwa_setup(library, monkeypatch):
     importlib.reload(main_module)
 
 
-@pytest.mark.parametrize("screen", ["", "index.html", "reader.html"])
+@pytest.mark.parametrize("screen", ["/", "", "/index.html", "/reader.html"])
 def test_profile_pages_point_at_the_profile_manifest(pwa_setup, screen):
     """GIVEN 공유 프로필 링크"""
     token = pwa_setup["token"]
 
-    """WHEN 화면을 열면"""
-    r = TestClient(pwa_setup["app"]).get(f"/p/{token}/{screen}")
+    """WHEN 화면을 열면(관리자 화면이 보여 주는 공유 링크는 끝 슬래시가 없는 /p/<토큰> 형태다)"""
+    r = TestClient(pwa_setup["app"]).get(f"/p/{token}{screen}")
 
     """THEN 관리자 manifest가 아니라 그 프로필의 manifest를 가리키고, 캐시되지 않는다"""
     assert r.status_code == 200
