@@ -7,7 +7,7 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, profiles
+from app import access_requests, auth, profiles
 from conftest import make_chapter_zip
 
 
@@ -72,43 +72,95 @@ def test_allowed_series_disappears_from_browse(browse_setup):
     assert r.json() == []
 
 
-def test_request_then_reject_then_cannot_request_again(browse_setup):
-    """GIVEN 둘러보기에 시리즈가 뜨는 상태일 때"""
-    token = browse_setup["token"]
-    series_id = browse_setup["series_id"]
-
-    """WHEN "보여주세요"를 누르면"""
-    r = browse_setup["profile"].post(f"/p/{token}/api/browse/{series_id}/request")
-    assert r.status_code == 200
-
-    """THEN 대기중 상태로 뜬다"""
-    items = browse_setup["profile"].get(f"/p/{token}/api/browse").json()
-    assert items[0]["request_status"] == "pending"
-
-    """AND 관리자가 거부하면"""
-    browse_setup["admin"].post(f"/api/admin/profiles/{browse_setup['profile_id']}/requests/{series_id}/reject")
-
-    """THEN 거부됨으로 뜨고, 다시 요청을 시도하면 막힌다"""
-    items2 = browse_setup["profile"].get(f"/p/{token}/api/browse").json()
-    assert items2[0]["request_status"] == "rejected"
-
-    r2 = browse_setup["profile"].post(f"/p/{token}/api/browse/{series_id}/request")
-    assert r2.status_code == 400
+def _browse(setup):
+    return setup["profile"].get(f"/p/{setup['token']}/api/browse").json()
 
 
-def test_admin_undo_reject_allows_requesting_again(browse_setup):
-    """GIVEN 거부된 요청이 있을 때"""
-    token = browse_setup["token"]
-    series_id = browse_setup["series_id"]
-    browse_setup["profile"].post(f"/p/{token}/api/browse/{series_id}/request")
-    browse_setup["admin"].post(f"/api/admin/profiles/{browse_setup['profile_id']}/requests/{series_id}/reject")
+def _request(setup):
+    return setup["profile"].post(f"/p/{setup['token']}/api/browse/{setup['series_id']}/request")
 
-    """WHEN 관리자가 거부를 되돌리면"""
-    browse_setup["admin"].post(f"/api/admin/profiles/{browse_setup['profile_id']}/requests/{series_id}/undo-reject")
 
-    """THEN 다시 요청할 수 있다"""
-    r = browse_setup["profile"].post(f"/p/{token}/api/browse/{series_id}/request")
-    assert r.status_code == 200
+def _decide(setup, decision):
+    return setup["admin"].post(f"/api/admin/profiles/{setup['profile_id']}/requests/{setup['series_id']}/{decision}")
+
+
+def test_rejected_request_can_be_made_again(browse_setup):
+    """GIVEN "보여주세요"를 눌러 대기 중인 상태"""
+    assert _request(browse_setup).status_code == 200
+    assert _browse(browse_setup)[0]["request_status"] == "pending"
+
+    """WHEN 관리자가 거부하면"""
+    assert _decide(browse_setup, "reject").status_code == 200
+
+    """THEN 처음처럼 요청할 수 있는 상태로 돌아가고, 다시 요청하면 대기 중이 된다"""
+    assert _browse(browse_setup)[0]["request_status"] is None
+    assert _request(browse_setup).status_code == 200
+    assert _browse(browse_setup)[0]["request_status"] == "pending"
+
+
+def test_blocked_request_disappears_from_browse(browse_setup):
+    """GIVEN "보여주세요"를 눌러 대기 중인 상태"""
+    token, series_id = browse_setup["token"], browse_setup["series_id"]
+    _request(browse_setup)
+
+    """WHEN 관리자가 차단하면"""
+    assert _decide(browse_setup, "block").status_code == 200
+
+    """THEN 둘러보기에 나오지 않고, 대기 요청도 사라진다"""
+    assert _browse(browse_setup) == []
+    assert browse_setup["admin"].get(f"/api/admin/profiles/{browse_setup['profile_id']}/requests").json() == []
+
+    """AND 주소를 알아도 표지·정보를 볼 수 없고 다시 요청할 수도 없다"""
+    assert browse_setup["profile"].get(f"/p/{token}/api/series/{series_id}/cover").status_code == 403
+    assert browse_setup["profile"].get(f"/p/{token}/api/series/{series_id}/info").status_code == 403
+    assert _request(browse_setup).status_code == 404
+
+
+def test_blocking_an_allowed_series_removes_it_and_saving_allowed_does_not_bring_it_back(browse_setup):
+    """GIVEN 이미 허용한 시리즈"""
+    admin, profile_id, series_id = browse_setup["admin"], browse_setup["profile_id"], browse_setup["series_id"]
+    profiles.set_allowed_series(profile_id, [series_id])
+
+    """WHEN 차단하면"""
+    _decide(browse_setup, "block")
+
+    """THEN 허용 목록에서 빠지고 "내 웹툰"에서도 안 보인다"""
+    assert profiles.get_allowed_series_ids(profile_id) == set()
+    assert browse_setup["profile"].get(f"/p/{browse_setup['token']}/api/series").json() == []
+
+    """AND 차단된 시리즈를 허용 목록에 담아 저장해도 허용되지 않는다(차단이 우선)"""
+    admin.put(f"/api/admin/profiles/{profile_id}/allowed-series", json={"series_ids": [series_id]})
+    assert profiles.get_allowed_series_ids(profile_id) == set()
+
+
+def test_blocked_series_survives_backup_and_restore(browse_setup):
+    """GIVEN 차단한 시리즈가 있는 상태의 백업"""
+    admin, profile_id = browse_setup["admin"], browse_setup["profile_id"]
+    _decide(browse_setup, "block")
+    backup = admin.get("/api/backup").json()
+
+    """WHEN 그 백업을 복원하면"""
+    assert admin.post("/api/restore", json=backup).status_code == 200
+
+    """THEN 차단이 그대로 유지된다"""
+    assert profiles.get_blocked_series_ids(profile_id) == {browse_setup["series_id"]}
+
+
+def test_old_backup_with_rejected_request_restores_as_blocked(browse_setup):
+    """GIVEN 예전 방식("거부됨" 기록)만 들어 있는 백업"""
+    admin, profile_id, series_id = browse_setup["admin"], browse_setup["profile_id"], browse_setup["series_id"]
+    backup = admin.get("/api/backup").json()
+    del backup["profile_blocked_series"]
+    backup["access_requests"] = [
+        {"profile_id": profile_id, "series_id": series_id, "status": "rejected", "requested_at": "2026-01-01T00:00:00+00:00"}
+    ]
+
+    """WHEN 복원하면"""
+    assert admin.post("/api/restore", json=backup).status_code == 200
+
+    """THEN 차단 시리즈로 옮겨지고 거부 기록은 남지 않는다"""
+    assert profiles.get_blocked_series_ids(profile_id) == {series_id}
+    assert access_requests.list_requests_for_profile(profile_id) == []
 
 
 def test_browse_is_not_available_for_admin(browse_setup):

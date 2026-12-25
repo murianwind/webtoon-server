@@ -1275,7 +1275,7 @@ function renderBrowseGrid(items) {
   for (const item of items) {
     const card = document.createElement("div");
     card.className = "card";
-    const buttonLabel = item.request_status === "pending" ? "요청됨" : item.request_status === "rejected" ? "거부됨" : "보여주세요";
+    const buttonLabel = item.request_status === "pending" ? "요청됨" : "보여주세요";
     const buttonDisabled = item.request_status !== null;
     card.innerHTML = `
       <div class="cover-wrap">
@@ -2216,6 +2216,7 @@ function renderProfileRequests(requests, profileId) {
       <span class="lib-name">${esc(series ? series.title : req.series_id)}</span>
       <button class="lib-action-btn add" data-action="approve">허용</button>
       <button class="lib-action-btn" data-action="reject">거부</button>
+      <button class="lib-action-btn" data-action="block" title="둘러보기에서도 숨깁니다">차단</button>
     `;
     row.querySelector('[data-action="approve"]').addEventListener("click", async () => {
       const allowedIds = new Set(JSON.parse(document.getElementById("profileAllowedSeriesList").dataset.allowed || "[]"));
@@ -2229,6 +2230,10 @@ function renderProfileRequests(requests, profileId) {
     });
     row.querySelector('[data-action="reject"]').addEventListener("click", async () => {
       await fetch(`/api/admin/profiles/${profileId}/requests/${req.series_id}/reject`, { method: "POST" });
+      openProfileEditor(profileId);
+    });
+    row.querySelector('[data-action="block"]').addEventListener("click", async () => {
+      await fetch(`/api/admin/profiles/${profileId}/requests/${req.series_id}/block`, { method: "POST" });
       openProfileEditor(profileId);
     });
     container.appendChild(row);

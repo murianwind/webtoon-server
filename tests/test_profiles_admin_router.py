@@ -7,7 +7,7 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 
-from app import access_requests, auth
+from app import access_requests, profiles, auth
 from conftest import make_chapter_zip
 
 
@@ -66,22 +66,23 @@ def test_set_allowed_series_and_approve_clears_pending_request(admin_client):
     assert next(p for p in listed2 if p["id"] == profile_id)["pending_request_count"] == 0
 
 
-def test_reject_and_undo_reject_request(admin_client):
-    """GIVEN 프로필이 있을 때"""
+def test_reject_removes_the_request_and_block_adds_it_to_the_blocked_list(admin_client):
+    """GIVEN 요청 두 건이 있는 프로필"""
     profile_id = admin_client.post("/api/admin/profiles", json={"name": "아들"}).json()["id"]
     access_requests.create_request(profile_id, "series-y")
+    access_requests.create_request(profile_id, "series-z")
 
-    """WHEN 관리자가 거부하면"""
+    """WHEN 하나는 거부, 하나는 차단하면"""
     admin_client.post(f"/api/admin/profiles/{profile_id}/requests/series-y/reject")
-    reqs = admin_client.get(f"/api/admin/profiles/{profile_id}/requests").json()
-    assert next(r for r in reqs if r["series_id"] == "series-y")["status"] == "rejected"
+    admin_client.post(f"/api/admin/profiles/{profile_id}/requests/series-z/block")
 
-    """AND 다시 되돌리면"""
-    admin_client.post(f"/api/admin/profiles/{profile_id}/requests/series-y/undo-reject")
+    """THEN 요청 기록은 둘 다 없어지고, 차단한 것만 차단 목록에 남는다"""
+    assert admin_client.get(f"/api/admin/profiles/{profile_id}/requests").json() == []
+    assert profiles.get_blocked_series_ids(profile_id) == {"series-z"}
 
-    """THEN 요청 기록 자체가 없어져서 다시 요청 가능한 상태가 된다"""
-    reqs2 = admin_client.get(f"/api/admin/profiles/{profile_id}/requests").json()
-    assert reqs2 == []
+    """AND 프로필을 지우면 차단 기록도 지워진다"""
+    admin_client.delete(f"/api/admin/profiles/{profile_id}")
+    assert profiles.get_blocked_series_ids(profile_id) == set()
 
 
 def test_browse_filters_roundtrip(admin_client):

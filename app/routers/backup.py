@@ -51,6 +51,7 @@ def export_backup(include_sessions: bool = False):
         "profiles": profiles_data["profiles"],
         "profile_browse_filters": profiles_data["profile_browse_filters"],
         "profile_allowed_series": profiles_data["profile_allowed_series"],
+        "profile_blocked_series": profiles_data["profile_blocked_series"],
         "profile_progress": profile_progress_data["profile_progress"],
         "profile_read_chapters": profile_progress_data["profile_read_chapters"],
         "profile_settings": profile_settings.export_all(),
@@ -93,6 +94,7 @@ class RestorePayload(BaseModel):
     profiles: list[dict] | None = None
     profile_browse_filters: list[dict] | None = None
     profile_allowed_series: list[dict] | None = None
+    profile_blocked_series: list[dict] | None = None
     profile_progress: list[dict] | None = None
     profile_read_chapters: list[dict] | None = None
     profile_settings: list[dict] | None = None
@@ -136,7 +138,10 @@ async def import_backup(body: RestorePayload):
             # 딸린 항목만 없으면 그 딸린 항목은 비어 있던 것으로 본다(내보내기는 항상 묶음을 함께 쓴다).
             profiles_count = (
                 0 if body.profiles is None
-                else profiles.import_all(body.profiles, body.profile_browse_filters or [], body.profile_allowed_series or [], conn=conn)
+                else profiles.import_all(
+                    body.profiles, body.profile_browse_filters or [], body.profile_allowed_series or [],
+                    body.profile_blocked_series or [], conn=conn,
+                )
             )
             profile_progress_count = (
                 0 if body.profile_progress is None
@@ -152,6 +157,7 @@ async def import_backup(body: RestorePayload):
             access_requests_count = (
                 0 if body.access_requests is None else access_requests.import_all(body.access_requests, conn=conn)
             )
+            access_requests.move_rejected_to_blocked(conn=conn)  # 예전 백업의 "거부됨" 기록
             profile_devices_count = (
                 0 if body.profile_devices is None
                 else profile_devices.import_all(body.profile_devices, body.profile_device_requests or [], conn=conn)
