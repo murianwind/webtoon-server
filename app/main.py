@@ -16,6 +16,7 @@ app/services.py에 있다:
   - db.py       읽음 진행률 / 설정 / 제외목록 / 겹침캐시 / 백업·복원 (SQLite) - 관리자 전용
   - auth.py, profiles.py, access_requests.py, profile_progress.py, discord_notify.py
                 (PROFILES_ENABLED일 때만 실질적으로 쓰이는 공유 프로필 기능)
+  - pwa.py      공유 프로필 화면의 홈 화면 추가(프로필 전용 manifest)
   - catalog.py  스캔 결과를 담아두는 메모리 상태
   - scan.py     파일시스템 스캔 + 회차 라벨 파싱
   - overlap.py  회차 겹침(리캡) 감지 알고리즘 + 백그라운드 사전계산
@@ -38,7 +39,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, services
+from . import db, pwa, services
 from .routers import backup, chapters, integration, library, series, series_lists, settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -218,6 +219,10 @@ async def profile_and_admin_gate(request, call_next):
         request.state.profile = profile
         rest = "/" + parts[3] if len(parts) > 3 else "/"
 
+        # manifest는 콘텐츠가 없고 브라우저가 쿠키 없이 받으므로, 기기 게이트를 거치지 않는다(기기 칸도 쓰지 않는다)
+        if rest == pwa.MANIFEST_PATH:
+            return pwa.manifest_response(STATIC_DIR, token)
+
         # 기기 승인 게이트 - 최대 2대까지는 자동 등록, 3번째부터는 관리자 승인이
         # 필요하다. 상태 조회/신청 API 자체는 항상 통과시켜야(안 그러면 대기 화면
         # 자신이 자기 상태를 확인할 방법이 없어짐) 예외로 둔다.
@@ -256,7 +261,7 @@ async def profile_and_admin_gate(request, call_next):
                 response = FileResponse(os.path.join(STATIC_DIR, "device-approval.html"))
         else:
             request.scope["path"] = rest
-            response = await call_next(request)
+            response = pwa.page_response(STATIC_DIR, token, rest) or await call_next(request)
 
         if not rest.startswith("/api/"):
             # "/p/<토큰>/" 같은 페이지 경로는 같은 URL이라도 승인 상태에 따라 완전히
