@@ -390,6 +390,8 @@ function seriesStatus(s) {
   // 새 웹툰의 1화를 읽는 중이면 읽은 회차가 0개여도, 다 읽은 웹툰의 회차를 다시 열어 읽는 중이면 안 읽은
   // 회차가 0개여도 읽는 중이다. 이 판단은 서버가 회차 목록과 같은 기준으로 내려준다(reading_now).
   if (s.reading_now) return "reading";
+  // 이어지는 회차는 다 읽었고 번호가 끊긴 회차만 남은 웹툰(회색 배지)은 어느 상태 필터에도 넣지 않는다 - "전체"에만 보인다
+  if (s.unread_only_detached) return "caught_up";
   if (s.unread_count >= s.chapter_count) return "unread"; // 아직 한 번도 안 읽음
   if (s.unread_count === 0) return "done"; // 전부 읽음
   return "reading"; // 일부만 읽음

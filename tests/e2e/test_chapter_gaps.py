@@ -186,3 +186,36 @@ def test_card_badge_turns_gray_only_when_just_cut_off_chapters_are_left(gap_site
     """THEN 배지가 초록색에서 무채색으로 바뀐다(부팅 캐시가 먼저 그린 예전 배지가 아니라 갱신된 배지를 기다린다)"""
     expect(_badge(page)).to_have_text("1")
     expect(_badge(page)).to_have_css("background-color", "rgb(58, 62, 70)")
+
+
+def _toggle_filter(page: Page, label: str) -> None:
+    page.locator(".filter-tab", has_text=label).first.click()
+
+
+def test_caught_up_gap_series_is_listed_only_under_all(gap_site, page: Page):
+    """GIVEN 1-2-3-7 웹툰에서 이어지는 1~3화를 모두 읽어 끊긴 7화만 남은 목록 화면"""
+    site, chapters, _ = gap_site
+    series_id = _series_id(site)
+    for chapter in chapters[:3]:
+        httpx.put(f"{site}/api/series/{series_id}/read-state", json={"scope": "chapter", "read": True, "chapter_id": chapter["id"]})
+    page.goto(site)
+    card = page.locator(".card", has_text=TITLE)
+    expect(card).to_be_visible()
+
+    """THEN 읽지 않음·읽는 중·완독 어느 필터에도 나오지 않고"""
+    for label in ("읽지 않음", "읽는 중", "완독"):
+        _toggle_filter(page, label)
+        expect(card).to_have_count(0)
+        _toggle_filter(page, label)
+
+    """AND 필터를 끄면(전체) 보인다"""
+    expect(card).to_be_visible()
+
+    """WHEN 끊긴 7화를 직접 열어 읽는 중이 되면"""
+    httpx.put(f"{site}/api/series/{series_id}/progress", json={"chapter_id": chapters[3]["id"], "page_index": 0})
+    page.goto(site)
+    expect(_badge(page)).not_to_have_css("background-color", "rgb(58, 62, 70)")
+    _toggle_filter(page, "읽는 중")
+
+    """THEN 다시 읽는 중에 나온다"""
+    expect(card).to_be_visible()
