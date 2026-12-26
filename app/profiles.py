@@ -48,6 +48,15 @@ def init_schema() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS profile_blocked_series (
+                profile_id TEXT NOT NULL,
+                series_id TEXT NOT NULL,
+                PRIMARY KEY (profile_id, series_id)
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
@@ -120,6 +129,7 @@ def delete_profile(profile_id: str) -> None:
         conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
         conn.execute("DELETE FROM profile_browse_filters WHERE profile_id = ?", (profile_id,))
         conn.execute("DELETE FROM profile_allowed_series WHERE profile_id = ?", (profile_id,))
+        conn.execute("DELETE FROM profile_blocked_series WHERE profile_id = ?", (profile_id,))
         conn.commit()
 
 
@@ -145,12 +155,13 @@ def get_browse_filters(profile_id: str) -> set[tuple[str, str]]:
 
 
 def set_allowed_series(profile_id: str, series_ids: list[str]) -> None:
-    """이 프로필이 "내 웹툰"에서 실제로 볼 수 있는 시리즈 전체를 통째로 교체한다."""
+    """이 프로필이 "내 웹툰"에서 실제로 볼 수 있는 시리즈 전체를 통째로 교체한다. 차단한 시리즈는 넣지 않는다(차단이 우선)."""
+    blocked = get_blocked_series_ids(profile_id)
     with db.db_connection() as conn:
         conn.execute("DELETE FROM profile_allowed_series WHERE profile_id = ?", (profile_id,))
         conn.executemany(
             "INSERT INTO profile_allowed_series (profile_id, series_id) VALUES (?, ?)",
-            [(profile_id, sid) for sid in series_ids],
+            [(profile_id, sid) for sid in series_ids if sid not in blocked],
         )
         conn.commit()
 
@@ -163,10 +174,43 @@ def get_allowed_series_ids(profile_id: str) -> set[str]:
     return {r[0] for r in rows}
 
 
-def series_matches_browse_filters(series: dict, profile_id: str) -> bool:
-    """이 시리즈가 그 프로필의 "둘러보기" 연령 필터(플랫폼별)에 걸리는지 확인한다.
-    커버/정보 미리보기처럼, 완전히 허용되지는 않았지만 미리 볼 수는 있어야 하는
-    엔드포인트에서 access_control.ensure_series_previewable이 이 함수를 통해 쓴다."""
+def set_blocked_series(profile_id: str, series_ids: list[str]) -> None:
+    """이 프로필의 차단 시리즈를 통째로 교체한다. 새로 차단한 것은 허용도 해제되고, 빠진 것의 허용은 되살리지 않는다."""
+    with db.db_connection() as conn:
+        conn.execute("DELETE FROM profile_blocked_series WHERE profile_id = ?", (profile_id,))
+        for series_id in series_ids:
+            block_series(profile_id, series_id, conn=conn)
+        conn.commit()
+
+
+def block_series(profile_id: str, series_id: str, conn=None) -> None:
+    """이 프로필에게서 그 시리즈를 숨긴다. 이미 허용돼 있었다면 허용도 해제한다(읽은 기록은 남는다)."""
+    with db.transaction(conn) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO profile_blocked_series (profile_id, series_id) VALUES (?, ?)",
+            (profile_id, series_id),
+        )
+        conn.execute(
+            "DELETE FROM profile_allowed_series WHERE profile_id = ? AND series_id = ?", (profile_id, series_id)
+        )
+
+
+def get_blocked_series_ids(profile_id: str) -> set[str]:
+    with db.db_connection() as conn:
+        rows = conn.execute(
+            "SELECT series_id FROM profile_blocked_series WHERE profile_id = ?", (profile_id,)
+        ).fetchall()
+    return {r[0] for r in rows}
+
+
+def is_browsable(series: dict, profile_id: str, blocked_ids: set[str] | None = None) -> bool:
+    """이 시리즈를 그 프로필의 "둘러보기"에 보여도 되는지: 연령 필터(플랫폼별)를 통과하고 차단되지 않았어야 한다.
+    둘러보기 목록, 요청, 표지/정보 미리보기(access_control.ensure_series_previewable)가 같은 판단을 쓴다.
+    여러 시리즈를 훑는 호출은 blocked_ids를 한 번만 읽어 넘긴다."""
+    if blocked_ids is None:
+        blocked_ids = get_blocked_series_ids(profile_id)
+    if series["id"] in blocked_ids:
+        return False
     info = series.get("info") or {}
     age_rating = info.get("age_rating") or NO_AGE_RATING
     return (series["platform"], age_rating) in get_browse_filters(profile_id)
@@ -183,16 +227,18 @@ def export_all() -> dict:
             "SELECT profile_id, platform, age_rating FROM profile_browse_filters"
         ).fetchall()
         allowed_rows = conn.execute("SELECT profile_id, series_id FROM profile_allowed_series").fetchall()
+        blocked_rows = conn.execute("SELECT profile_id, series_id FROM profile_blocked_series").fetchall()
     return {
         "profiles": [{"id": r[0], "name": r[1], "token": r[2], "created_at": r[3]} for r in profile_rows],
         "profile_browse_filters": [
             {"profile_id": r[0], "platform": r[1], "age_rating": r[2]} for r in filter_rows
         ],
         "profile_allowed_series": [{"profile_id": r[0], "series_id": r[1]} for r in allowed_rows],
+        "profile_blocked_series": [{"profile_id": r[0], "series_id": r[1]} for r in blocked_rows],
     }
 
 
-def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, conn=None) -> int:
+def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, blocked_rows: list, conn=None) -> int:
     """기존 프로필 관련 데이터를 전부 지우고 백업 내용으로 교체한다. 프로필 자체를
     통째로 교체해야 토큰(공유 링크)까지 원래 그대로 복원된다 - 그래야 가족들한테
     나눠준 링크가 복원 후에도 그대로 유지된다. 반환값은 복원된 프로필 수."""
@@ -200,6 +246,7 @@ def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, conn=N
         init_schema()
     with db.transaction(conn) as conn:
         conn.execute("DELETE FROM profile_allowed_series")
+        conn.execute("DELETE FROM profile_blocked_series")
         conn.execute("DELETE FROM profile_browse_filters")
         conn.execute("DELETE FROM profiles")
 
@@ -226,4 +273,8 @@ def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, conn=N
                 "INSERT INTO profile_allowed_series (profile_id, series_id) VALUES (?, ?)",
                 (row["profile_id"], row["series_id"]),
             )
+        for row in blocked_rows:
+            if not all(k in row for k in ("profile_id", "series_id")):
+                continue
+            block_series(row["profile_id"], row["series_id"], conn=conn)
     return count

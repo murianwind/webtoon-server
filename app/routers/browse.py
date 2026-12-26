@@ -30,10 +30,11 @@ def browse(request: Request):
     allowed_ids = profiles.get_allowed_series_ids(profile["id"])
 
     result = []
+    blocked_ids = profiles.get_blocked_series_ids(profile["id"])
     for series in catalog.get_series_map().values():
         if series["id"] in allowed_ids:
             continue
-        if not profiles.series_matches_browse_filters(series, profile["id"]):
+        if not profiles.is_browsable(series, profile["id"], blocked_ids):
             continue
 
         status = access_requests.get_request_status(profile["id"], series["id"])
@@ -43,7 +44,7 @@ def browse(request: Request):
                 "platform": series["platform"],
                 "title": series["title"],
                 "cover_url": covers.cover_url(series, access_control.profile_path_prefix(profile)),
-                "request_status": status,  # None | "pending" | "rejected"
+                "request_status": status,  # None | "pending"
             }
         )
     result.sort(key=lambda item: (item["platform"], item["title"]))
@@ -53,24 +54,17 @@ def browse(request: Request):
 @router.post("/api/browse/{series_id}/request")
 async def request_access(series_id: str, request: Request):
     """
-    "보여주세요" 버튼. 이미 허용된 시리즈거나, 이미 거부된 요청이면 막는다(거부된 건
-    관리자가 명시적으로 되돌려야만 다시 요청 가능 - access_requests.create_request가
-    이미 같은 요청에 대해 중복 생성은 막아주지만, 여기서는 사용자에게 더 명확한
-    에러를 주기 위해 먼저 확인한다).
+    "보여주세요" 버튼. 이미 허용된 시리즈이거나 둘러보기에 나오지 않는 시리즈면 막는다.
     """
     profile = _require_profile(request)
 
     if series_id in profiles.get_allowed_series_ids(profile["id"]):
         raise HTTPException(400, "already allowed")
 
-    existing_status = access_requests.get_request_status(profile["id"], series_id)
-    if existing_status == access_requests.STATUS_REJECTED:
-        raise HTTPException(400, "this request was rejected")
-
     series = catalog.get_series(series_id)
-    # 둘러보기 연령 필터를 통과하지 않는 시리즈는 둘러보기에도 안 보이므로, ID를 알아도 요청할 수 없다(있는지조차
+    # 연령 필터를 통과하지 않거나 차단한 시리즈는 둘러보기에도 안 보이므로, ID를 알아도 요청할 수 없다(있는지조차
     # 알리지 않도록 없는 시리즈와 같은 404).
-    if not series or not profiles.series_matches_browse_filters(series, profile["id"]):
+    if not series or not profiles.is_browsable(series, profile["id"]):
         raise HTTPException(404, "series not found")
 
     # 이미 대기 중인 요청을 다시 보내면 새로 만들지 않으므로 알림도 보내지 않는다(같은 알림이 반복되지 않게)

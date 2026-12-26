@@ -133,7 +133,7 @@ def test_export_import_helpers_work_even_when_tables_were_never_created(library,
 
     """WHEN 각 모듈의 export_all을 직접 호출하면(테이블이 없어도 스스로 만들고 진행해야 함)"""
     assert profiles.export_all() == {
-        "profiles": [], "profile_browse_filters": [], "profile_allowed_series": [],
+        "profiles": [], "profile_browse_filters": [], "profile_allowed_series": [], "profile_blocked_series": [],
     }
     assert profile_progress.export_all() == {"profile_progress": [], "profile_read_chapters": []}
     assert profile_settings.export_all() == []

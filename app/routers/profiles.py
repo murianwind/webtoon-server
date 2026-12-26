@@ -1,5 +1,5 @@
 """
-프로필 생성/수정/삭제 + 허용 시리즈/둘러보기 필터 설정 + 요청 승인/거부 (전부 관리자 전용).
+프로필 생성/수정/삭제 + 허용 시리즈/둘러보기 필터 설정 + 요청 허용/거부/차단 (전부 관리자 전용).
 PROFILES_ENABLED가 꺼져있으면 main.py가 이 라우터 자체를 등록하지 않는다.
 """
 
@@ -20,7 +20,7 @@ from .. import (
 )
 
 log = logging.getLogger("webtoon-server")
-# 프로필 관리(생성/수정/삭제, 요청 승인/거부 등)는 전부 관리자 전용이다 - 공유 프로필이
+# 프로필 관리(생성/수정/삭제, 요청 허용/거부/차단 등)는 전부 관리자 전용이다 - 공유 프로필이
 # 자기 링크로 이 라우트들을 직접 호출해서 다른 프로필을 보거나 조작하는 걸 막는다.
 router = APIRouter(dependencies=[Depends(access_control.require_admin)])
 
@@ -178,18 +178,36 @@ def get_time_windows(profile_id: str):
     return time_restrictions.get_time_windows(profile_id)
 
 
-class AllowedSeriesIn(BaseModel):
+class SeriesIdsIn(BaseModel):
     series_ids: list[str]
 
 
+@router.get("/api/admin/profiles/{profile_id}/blocked-series")
+def get_blocked_series(profile_id: str):
+    if profiles.get_profile(profile_id) is None:
+        raise HTTPException(404, "profile not found")
+    return sorted(profiles.get_blocked_series_ids(profile_id))
+
+
+@router.put("/api/admin/profiles/{profile_id}/blocked-series")
+def set_blocked_series(profile_id: str, body: SeriesIdsIn):
+    if profiles.get_profile(profile_id) is None:
+        raise HTTPException(404, "profile not found")
+    profiles.set_blocked_series(profile_id, body.series_ids)
+    # 차단한 시리즈의 대기 요청은 처리된 것이다.
+    for series_id in body.series_ids:
+        access_requests.delete_request(profile_id, series_id)
+    return {"ok": True}
+
+
 @router.put("/api/admin/profiles/{profile_id}/allowed-series")
-def set_allowed_series(profile_id: str, body: AllowedSeriesIn):
+def set_allowed_series(profile_id: str, body: SeriesIdsIn):
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
     profiles.set_allowed_series(profile_id, body.series_ids)
     # 승인된 시리즈에 대한 대기중 요청은 더 이상 의미가 없으니 정리한다.
     for series_id in body.series_ids:
-        access_requests.clear_request_on_approval(profile_id, series_id)
+        access_requests.delete_request(profile_id, series_id)
     return {"ok": True}
 
 
@@ -209,17 +227,20 @@ def list_requests(profile_id: str):
 
 @router.post("/api/admin/profiles/{profile_id}/requests/{series_id}/reject")
 def reject_request(profile_id: str, series_id: str):
+    """요청을 거절한다. 기록을 지우므로 그 프로필은 나중에 다시 요청할 수 있다."""
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
-    access_requests.reject_request(profile_id, series_id)
+    access_requests.delete_request(profile_id, series_id)
     return {"ok": True}
 
 
-@router.post("/api/admin/profiles/{profile_id}/requests/{series_id}/undo-reject")
-def undo_reject_request(profile_id: str, series_id: str):
+@router.post("/api/admin/profiles/{profile_id}/requests/{series_id}/block")
+def block_request(profile_id: str, series_id: str):
+    """요청을 거절하고 그 시리즈를 차단한다 - 둘러보기에 더 이상 나오지 않는다."""
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
-    access_requests.clear_rejection(profile_id, series_id)
+    profiles.block_series(profile_id, series_id)
+    access_requests.delete_request(profile_id, series_id)
     return {"ok": True}
 
 

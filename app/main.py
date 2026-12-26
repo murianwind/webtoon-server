@@ -75,6 +75,7 @@ def _init_schemas() -> None:
         profile_settings.init_schema()
         profile_time_restrictions.init_schema()
         profile_devices.init_schema()
+        access_requests.move_rejected_to_blocked()
 
 
 def _log_rescan_mode() -> None:
