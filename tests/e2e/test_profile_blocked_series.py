@@ -11,7 +11,7 @@ from playwright.sync_api import Page, expect
 pytestmark = pytest.mark.usefixtures("webtoon_site")
 
 SERIES = [
-    {"id": "ok", "title": "보통 웹툰", "platform": "네이버", "age_rating": None},
+    {"id": "ok", "title": "보통 웹툰", "platform": "네이버", "age_rating": "15세"},
     {"id": "blocked", "title": "차단한 웹툰", "platform": "네이버", "age_rating": None},
 ]
 
@@ -83,6 +83,20 @@ def test_saving_sends_blocked_before_allowed_and_leaves_blocked_out_of_allowed(e
     """THEN 차단을 먼저 보내고(해제+허용이 한 번에 되도록), 차단한 것은 허용에서 뺀다"""
     series = [(name, body["series_ids"]) for name, body in sent if name.endswith("-series")]
     assert series == [("blocked-series", ["ok"]), ("allowed-series", ["blocked"])]
+
+
+def test_blocked_series_hidden_by_filter_is_still_saved(editor):
+    """GIVEN 차단 시리즈가 연령 필터에 가려진 편집 화면"""
+    page = editor
+    page.locator("#profileBlockedAgeFilter").select_option("15세")
+    expect(_row(page, "Blocked", "차단한 웹툰")).to_have_count(0)
+
+    """WHEN 저장하면"""
+    with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/blocked-series")) as sent:
+        page.locator("#profileSaveBtn").click()
+
+    """THEN 가려진 항목도 차단 목록에 그대로 담긴다"""
+    assert sent.value.post_data_json == {"series_ids": ["blocked"]}
 
 
 def test_block_button_sends_the_block_request(editor):
