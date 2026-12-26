@@ -174,6 +174,15 @@ def get_allowed_series_ids(profile_id: str) -> set[str]:
     return {r[0] for r in rows}
 
 
+def set_blocked_series(profile_id: str, series_ids: list[str]) -> None:
+    """이 프로필의 차단 시리즈를 통째로 교체한다. 새로 차단한 것은 허용도 해제되고, 빠진 것의 허용은 되살리지 않는다."""
+    with db.db_connection() as conn:
+        conn.execute("DELETE FROM profile_blocked_series WHERE profile_id = ?", (profile_id,))
+        for series_id in series_ids:
+            block_series(profile_id, series_id, conn=conn)
+        conn.commit()
+
+
 def block_series(profile_id: str, series_id: str, conn=None) -> None:
     """이 프로필에게서 그 시리즈를 숨긴다. 이미 허용돼 있었다면 허용도 해제한다(읽은 기록은 남는다)."""
     with db.transaction(conn) as conn:

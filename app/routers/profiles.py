@@ -178,7 +178,7 @@ def get_time_windows(profile_id: str):
     return time_restrictions.get_time_windows(profile_id)
 
 
-class AllowedSeriesIn(BaseModel):
+class SeriesIdsIn(BaseModel):
     series_ids: list[str]
 
 
@@ -189,8 +189,19 @@ def get_blocked_series(profile_id: str):
     return sorted(profiles.get_blocked_series_ids(profile_id))
 
 
+@router.put("/api/admin/profiles/{profile_id}/blocked-series")
+def set_blocked_series(profile_id: str, body: SeriesIdsIn):
+    if profiles.get_profile(profile_id) is None:
+        raise HTTPException(404, "profile not found")
+    profiles.set_blocked_series(profile_id, body.series_ids)
+    # 차단한 시리즈의 대기 요청은 처리된 것이다.
+    for series_id in body.series_ids:
+        access_requests.delete_request(profile_id, series_id)
+    return {"ok": True}
+
+
 @router.put("/api/admin/profiles/{profile_id}/allowed-series")
-def set_allowed_series(profile_id: str, body: AllowedSeriesIn):
+def set_allowed_series(profile_id: str, body: SeriesIdsIn):
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
     profiles.set_allowed_series(profile_id, body.series_ids)

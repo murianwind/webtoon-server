@@ -164,6 +164,27 @@ def test_server_start_moves_old_rejected_records(browse_setup):
     assert access_requests.list_requests_for_profile(profile_id) == []
 
 
+def test_saving_the_blocked_list_hides_series_and_clears_allow_and_request(browse_setup):
+    """GIVEN 대기 요청이 있는 시리즈와 이미 허용한 시리즈"""
+    admin, profile_id, series_id = browse_setup["admin"], browse_setup["profile_id"], browse_setup["series_id"]
+    url = f"/api/admin/profiles/{profile_id}/blocked-series"
+    _request(browse_setup)
+    profiles.set_allowed_series(profile_id, ["other"])
+
+    """WHEN 둘 다 차단 목록으로 저장하면"""
+    assert admin.put(url, json={"series_ids": [series_id, "other"]}).status_code == 200
+
+    """THEN 둘러보기에서 숨고 허용과 대기 요청이 정리된다"""
+    assert _browse(browse_setup) == []
+    assert profiles.get_allowed_series_ids(profile_id) == set()
+    assert access_requests.list_requests_for_profile(profile_id) == []
+
+    """AND 빈 목록으로 저장하면 다시 둘러보기에 나오고, 허용은 되살아나지 않는다"""
+    admin.put(url, json={"series_ids": []})
+    assert _browse(browse_setup)[0]["request_status"] is None
+    assert profiles.get_allowed_series_ids(profile_id) == set()
+
+
 def test_blocked_series_survives_backup_and_restore(browse_setup):
     """GIVEN 차단한 시리즈가 있는 상태의 백업"""
     admin, profile_id = browse_setup["admin"], browse_setup["profile_id"]
