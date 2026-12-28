@@ -680,6 +680,11 @@ async def refresh_series_folder_in_background(platform: str, series_ref: str) ->
         log.exception(f"시리즈 폴더 백그라운드 갱신 실패(기존 정보 유지): {platform}/{series_ref}")
 
 
+# 커버 사전 생성이 제한 시간을 넘긴 시리즈 ID. 다음 실행에서는 맨 뒤에 시도한다 - 늘 느린 시리즈 하나가 앞에 있으면
+# 그 플랫폼의 나머지가 매번 건너뛰어진다.
+_slow_cover_ids: set[str] = set()
+
+
 async def precompute_covers() -> None:
     """
     재스캔 직후 호출되는 백그라운드 작업. 모든 시리즈의 커버를 미리 만들어서 캐시해둔다.
@@ -692,7 +697,7 @@ async def precompute_covers() -> None:
     if _cover_precompute_lock.locked():
         return
     async with _cover_precompute_lock:
-        series_list = list(catalog.get_series_map().values())
+        series_list = sorted(catalog.get_series_map().values(), key=lambda s: s["id"] in _slow_cover_ids)
         if not series_list:
             return
         generated = 0
@@ -708,6 +713,7 @@ async def precompute_covers() -> None:
                 # 멈추면 이 lock을 영원히 붙잡고 있게 되어, 그 다음부터는 재스캔을 아무리
                 # 해도 사전 생성 자체가 조용히 아무 일도 안 하게 되는 심각한 문제가 있었다.
                 result = await asyncio.wait_for(ensure_cover_cached(series), timeout=timeout)
+                _slow_cover_ids.discard(series["id"])
                 if result is not None:
                     generated += 1
             except asyncio.TimeoutError:
@@ -715,6 +721,7 @@ async def precompute_covers() -> None:
                     f"커버 사전 생성이 {timeout}초를 넘겨 건너뜀: "
                     f"{series['id']} ({series['title']}) - 다음 재스캔에서 다시 시도됨"
                 )
+                _slow_cover_ids.add(series["id"])
                 if scan.is_slow_platform(series["platform"]):
                     stalled_platforms.add(series["platform"])
             except Exception:

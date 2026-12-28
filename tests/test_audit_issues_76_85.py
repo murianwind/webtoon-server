@@ -437,3 +437,28 @@ def test_a_timed_out_cover_skips_the_rest_of_that_network_platform(library, monk
     """WHEN 커버를 사전 생성하면 THEN 그 플랫폼은 한 번만 시도하고 다른 플랫폼은 계속한다"""
     asyncio.run(services.precompute_covers())
     assert sorted(asked) == ["로컬", "원격"]
+
+
+def test_an_always_slow_cover_does_not_starve_the_ones_after_it(library, monkeypatch):
+    """GIVEN 네트워크 플랫폼의 첫 시리즈 커버가 늘 제한 시간을 넘기는 상태"""
+    _cover_targets(library, monkeypatch)
+    slow_series = [s for s in catalog.get_series_map().values() if s["platform"] == "원격"]
+    asked = []
+
+    async def fake_ensure(series):
+        asked.append(series["title"])
+        if series["id"] == slow_series[0]["id"]:
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(services, "ensure_cover_cached", fake_ensure)
+    monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.05)
+
+    async def run():
+        await services.precompute_covers()
+        asked.clear()
+        await services.precompute_covers()
+
+    """WHEN 사전 생성을 두 번 돌리면 THEN 두 번째에는 늘 느린 것을 맨 뒤로 보내 뒤 시리즈도 시도한다"""
+    asyncio.run(run())
+    assert slow_series[1]["title"] in asked
+    assert asked[-1] == slow_series[0]["title"]

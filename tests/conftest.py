@@ -78,6 +78,7 @@ def fresh_precompute_lock(monkeypatch):
     monkeypatch.setattr(services, "_post_scan_precompute_waiting", False)  # 대기 상태에서 중단된 테스트가 다음 테스트에 남기지 않게
     monkeypatch.setattr(overlap, "_hung_reads", {})  # 닫힌 루프의 future가 다음 테스트에서 "아직 멈춰 있음"으로 남지 않게
     monkeypatch.setattr(overlap, "_timed_out_pairs", set())
+    monkeypatch.setattr(services, "_slow_cover_ids", set())
 
 
 @pytest.fixture
