@@ -140,7 +140,7 @@
     </div>
     <div class="settings-section">
       <div class="settings-section-title">리더 접속 가능 시간</div>
-      <div class="settings-hint">체크 안 한 요일은 제한 없음(항상 접속 가능). 목록 화면은 시간과 무관하게 항상 볼 수 있고, 실제로 회차를 읽는 것만 막힙니다. 지금 읽던 회차는 시간이 지나도 끝까지 볼 수 있어요. 시간은 그날 안에서만 정할 수 있고, 끝을 00:00으로 두면 그날 자정(24:00)까지예요.</div>
+      <div class="settings-hint">체크 안 한 요일은 제한 없음(항상 접속 가능). 목록 화면은 시간과 무관하게 항상 볼 수 있고, 실제로 회차를 읽는 것만 막힙니다. 지금 읽던 회차는 시간이 지나도 끝까지 볼 수 있어요. 끝을 00:00으로 두면 그날 자정(24:00)까지예요. 끝이 시작보다 이르면(22:00~02:00) 다음 날로 넘어가는 시간으로 보고 두 요일에 나눠 저장해요. 단, 다음 날에 정한 시간이 없으면 그 요일은 그대로 제한이 없어요.</div>
       <div id="profileTimeWindowsList" class="profile-time-windows"></div>
     </div>
     <div class="settings-section">
@@ -1079,6 +1079,13 @@ async function fetchSeries() {
   const grid = document.getElementById("grid");
   try {
     const res = await fetch("/api/series");
+    if (!res.ok) {
+      // 오류 응답({detail: ...})을 목록으로 쓰면 화면이 깨진다 - 지금 목록은 그대로 둔다
+      if (res.status === 401) location.href = "/login.html";
+      else if (res.status === 403 && (await res.json().catch(() => ({}))).detail === "device_not_approved") location.reload();
+      else if (!allSeries.length) grid.innerHTML = `<div class="empty-state">목록을 불러오지 못했습니다.</div>`;
+      return false;
+    }
     allSeries = await res.json();
     return true;
   } catch (e) {
@@ -2166,25 +2173,25 @@ function collectProfileBrowseFilters() {
 const TIME_WINDOW_DAY_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
 
 function renderProfileTimeWindows(currentWindows) {
-  const byDay = {};
-  for (const w of currentWindows) byDay[w.day_of_week] = w;
-
   const container = document.getElementById("profileTimeWindowsList");
   container.innerHTML = "";
   for (let day = 0; day < 7; day++) {
-    const existing = byDay[day];
-    const row = document.createElement("div");
-    row.className = "profile-time-window-row";
-    const startStr = existing ? minutesToTimeStr(existing.start_minute) : "18:00";
-    // 끝 24:00(자정)은 시간 입력칸이 나타낼 수 없어 00:00으로 보여 준다(저장할 때 다시 24:00으로 바꾼다)
-    const endStr = existing ? minutesToTimeStr(existing.end_minute % MINUTES_PER_DAY) : "21:00";
-    row.innerHTML = `
-      <label><input type="checkbox" data-day="${day}" ${existing ? "checked" : ""}> ${TIME_WINDOW_DAY_LABELS[day]}</label>
-      <input type="time" class="time-window-start" value="${startStr}">
-      <span>~</span>
-      <input type="time" class="time-window-end" value="${endStr}">
-    `;
-    container.appendChild(row);
+    // 한 요일에 구간이 여러 개일 수 있다(자정을 넘기는 구간을 나눈 경우 등). 모두 보여 줘야 저장할 때 남는다
+    const windows = currentWindows.filter((w) => w.day_of_week === day);
+    for (const existing of windows.length ? windows : [null]) {
+      const row = document.createElement("div");
+      row.className = "profile-time-window-row";
+      const startStr = existing ? minutesToTimeStr(existing.start_minute) : "18:00";
+      // 끝 24:00(자정)은 시간 입력칸이 나타낼 수 없어 00:00으로 보여 준다(저장할 때 다시 24:00으로 바꾼다)
+      const endStr = existing ? minutesToTimeStr(existing.end_minute % MINUTES_PER_DAY) : "21:00";
+      row.innerHTML = `
+        <label><input type="checkbox" data-day="${day}" ${existing ? "checked" : ""}> ${TIME_WINDOW_DAY_LABELS[day]}</label>
+        <input type="time" class="time-window-start" value="${startStr}">
+        <span>~</span>
+        <input type="time" class="time-window-end" value="${endStr}">
+      `;
+      container.appendChild(row);
+    }
   }
 }
 
@@ -2201,8 +2208,8 @@ function timeStrToMinutes(str) {
 
 const MINUTES_PER_DAY = 24 * 60;
 
-// 체크한 요일의 시간대를 모은다. 시간이 비었거나 그날 안에서 시작이 끝보다 늦으면 { error }만 돌려준다(저장하지 않게).
-// 끝 00:00은 그날 자정(24:00)으로 본다. 자정을 넘기는 구간(예: 22:00~02:00)은 받지 않는다.
+// 체크한 요일의 시간대를 모은다. 시간이 비었거나 시작과 끝이 같으면 { error }만 돌려준다(저장하지 않게).
+// 끝 00:00은 그날 자정(24:00)으로 본다. 자정을 넘기는 구간(예: 22:00~02:00)은 서버가 두 요일로 나눈다.
 function collectProfileTimeWindows() {
   const windows = [];
   for (const row of document.querySelectorAll("#profileTimeWindowsList .profile-time-window-row")) {
@@ -2214,8 +2221,8 @@ function collectProfileTimeWindows() {
     if (!startStr || !endStr) return { error: `${TIME_WINDOW_DAY_LABELS[day]}요일 시작·끝 시간을 모두 입력해 주세요.` };
     const start = timeStrToMinutes(startStr);
     const end = timeStrToMinutes(endStr) || MINUTES_PER_DAY;
-    if (start >= end) {
-      return { error: `${TIME_WINDOW_DAY_LABELS[day]}요일: 시작 시간이 끝 시간보다 빨라야 해요. 시간은 그날 안에서만 정할 수 있고, 자정까지면 끝을 00:00으로 두세요.` };
+    if (start === end) {
+      return { error: `${TIME_WINDOW_DAY_LABELS[day]}요일: 시작 시간과 끝 시간이 같을 수 없어요.` };
     }
     windows.push({ day_of_week: day, start_minute: start, end_minute: end });
   }
@@ -2395,7 +2402,11 @@ async function saveProfileEditor() {
 async function deleteCurrentProfile() {
   if (!editingProfileId) return;
   if (!confirm("이 프로필을 삭제하시겠습니까? 그 프로필의 진행률/읽음기록도 함께 사라지고, 되돌릴 수 없습니다.")) return;
-  await fetch(`/api/admin/profiles/${editingProfileId}`, { method: "DELETE" });
+  const res = await fetch(`/api/admin/profiles/${editingProfileId}`, { method: "DELETE" }).catch(() => null);
+  if (!res || !res.ok) {
+    alert("프로필을 삭제하지 못했습니다. 다시 시도해 주세요."); // 창을 닫으면 삭제·링크 무효화가 된 줄 알게 된다
+    return;
+  }
   closeProfileEditor();
   refreshProfilesList();
 }
@@ -2403,7 +2414,11 @@ async function deleteCurrentProfile() {
 async function reissueProfileToken() {
   if (!editingProfileId) return;
   if (!confirm("URL을 재발급하면 기존 링크는 즉시 무효화됩니다. 계속하시겠습니까?")) return;
-  const res = await fetch(`/api/admin/profiles/${editingProfileId}/reissue-token`, { method: "POST" });
+  const res = await fetch(`/api/admin/profiles/${editingProfileId}/reissue-token`, { method: "POST" }).catch(() => null);
+  if (!res || !res.ok) {
+    alert("URL을 재발급하지 못했습니다. 기존 링크는 그대로입니다. 다시 시도해 주세요.");
+    return;
+  }
   const { token } = await res.json();
   document.getElementById("profileUrlDisplay").textContent = `${location.origin}/p/${token}`;
 }

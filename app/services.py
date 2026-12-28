@@ -375,6 +375,13 @@ async def scan_platforms(scope: str = "all") -> tuple[dict, dict]:
     return catalog.get_series_map(), catalog.get_chapters_map()
 
 
+def reapply_excluded_flags() -> None:
+    """카탈로그에 이미 있는 시리즈의 excluded 플래그를 지금 제외 목록에 맞춘다(디스크를 읽지 않는다)."""
+    excluded_ids = {scan.make_id(platform, ref) for platform, ref in db.get_excluded_series()}
+    for series_id, series in catalog.get_series_map().items():
+        series["excluded"] = series_id in excluded_ids
+
+
 async def scan_all_platforms_incrementally() -> tuple[dict, dict]:
     """라이브러리 전체를 스캔한다(로컬·네트워크 레인 모두). 이미 스캔 중이면 새로 시작하지 않고 그 스캔이 끝나기를 기다려 같은 결과를 받는다."""
     return await scan_platforms("all")
@@ -673,6 +680,11 @@ async def refresh_series_folder_in_background(platform: str, series_ref: str) ->
         log.exception(f"시리즈 폴더 백그라운드 갱신 실패(기존 정보 유지): {platform}/{series_ref}")
 
 
+# 커버 사전 생성이 제한 시간을 넘긴 시리즈 ID. 다음 실행에서는 맨 뒤에 시도한다 - 늘 느린 시리즈 하나가 앞에 있으면
+# 그 플랫폼의 나머지가 매번 건너뛰어진다.
+_slow_cover_ids: set[str] = set()
+
+
 async def precompute_covers() -> None:
     """
     재스캔 직후 호출되는 백그라운드 작업. 모든 시리즈의 커버를 미리 만들어서 캐시해둔다.
@@ -685,17 +697,23 @@ async def precompute_covers() -> None:
     if _cover_precompute_lock.locked():
         return
     async with _cover_precompute_lock:
-        series_list = list(catalog.get_series_map().values())
+        series_list = sorted(catalog.get_series_map().values(), key=lambda s: s["id"] in _slow_cover_ids)
         if not series_list:
             return
         generated = 0
+        # 파일 읽기가 멈춘 네트워크 플랫폼에는 더 보내지 않는다 - 제한 시간이 지나도 스레드는 계속 묶여서, 몇 개면 전용
+        # 스레드풀이 가득 차 다른 네트워크 플랫폼의 열람·스캔까지 기다리게 된다
+        stalled_platforms = overlap.hung_read_platforms()
         for series in series_list:
+            if series["platform"] in stalled_platforms:
+                continue
             timeout = scan_timeout_for(series["platform"])
             try:
                 # 응답 없는 네트워크 파일 하나 때문에 이 작업 전체가 멈춰버리면 안 된다 -
                 # 멈추면 이 lock을 영원히 붙잡고 있게 되어, 그 다음부터는 재스캔을 아무리
                 # 해도 사전 생성 자체가 조용히 아무 일도 안 하게 되는 심각한 문제가 있었다.
                 result = await asyncio.wait_for(ensure_cover_cached(series), timeout=timeout)
+                _slow_cover_ids.discard(series["id"])
                 if result is not None:
                     generated += 1
             except asyncio.TimeoutError:
@@ -703,6 +721,9 @@ async def precompute_covers() -> None:
                     f"커버 사전 생성이 {timeout}초를 넘겨 건너뜀: "
                     f"{series['id']} ({series['title']}) - 다음 재스캔에서 다시 시도됨"
                 )
+                _slow_cover_ids.add(series["id"])
+                if scan.is_slow_platform(series["platform"]):
+                    stalled_platforms.add(series["platform"])
             except Exception:
                 log.exception(f"커버 사전 생성 실패 (건너뛰고 계속): {series['id']}")
         log.info(f"커버 사전 생성 완료 - {generated}/{len(series_list)}건")

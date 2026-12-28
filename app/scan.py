@@ -19,7 +19,7 @@ import zipfile
 from collections import OrderedDict
 from stat import S_ISDIR
 
-from . import db
+from . import catalog, db
 
 log = logging.getLogger("webtoon-server")
 
@@ -330,13 +330,31 @@ def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tu
         return None
 
     series_id = make_id(platform, series_ref)
+    previous = catalog.get_series(series_id)
+    previous_chapters = {c["id"]: c for c in previous["chapters"]} if previous else {}
     chapters = []
     chapters_map = {}
+    chapter_mtimes: dict[str, float] = {}
+    errors: list[OSError] = []
     for zip_filename in zip_filenames:
         stem = os.path.splitext(zip_filename)[0]
         sort_key, label = parse_chapter_label(stem, series_name)
         chapter_id = make_id(platform, series_ref, zip_filename)
         full_path = os.path.join(series_path, zip_filename)
+        # 회차 하나를 못 읽어도(끊긴 링크, 권한 오류 등) 나머지는 반영한다. 전에 읽었던 회차면 그 항목을 그대로 두고,
+        # 처음 보는 회차면 이번에는 뺀다.
+        try:
+            stat = os.stat(full_path)
+        except OSError as e:
+            errors.append(e)
+            kept = previous_chapters.get(chapter_id)
+            log.warning(f"회차 파일을 읽지 못해 {'이전 정보를 유지' if kept else '이번에는 제외'}합니다: {full_path} ({e})")
+            if not kept:
+                continue
+            signature = kept.get("signature")
+        else:
+            chapter_mtimes[chapter_id] = stat.st_mtime
+            signature = _signature_of(stat)
         chapters.append(
             {
                 "id": chapter_id,
@@ -344,13 +362,17 @@ def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tu
                 "sort_key": sort_key,
                 "filename": zip_filename,
                 "path": full_path,
+                "signature": signature,
             }
         )
         chapters_map[chapter_id] = full_path
 
+    if errors and not chapter_mtimes:
+        raise errors[0]  # 하나도 못 읽었으면 폴더를 못 읽은 것으로 보고 기존 항목 전체를 둔다
     chapters.sort(key=lambda chapter: (chapter["sort_key"], chapter["filename"]))
-    chapter_mtimes = [os.path.getmtime(chapter["path"]) for chapter in chapters]
-    latest_mtime = max(chapter_mtimes, default=0)
+    latest_mtime = max(chapter_mtimes.values(), default=0)
+    if errors and previous:
+        latest_mtime = max(latest_mtime, previous["latest_mtime"])
 
     cover_path = _find_series_cover(series_path)
     if cover_path:
@@ -363,7 +385,11 @@ def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tu
         # 곧 1화 자체가 바뀌는 시점이므로 1화 파일의 mtime을 그대로 재사용한다. 이렇게
         # 스캔 시점에 한 번만 계산해서 저장해두면, 표지 요청이 올 때마다(캐시가 이미
         # 있어도) zip을 다시 열어서 mtime을 확인하는 불필요한 파일 작업을 안 해도 된다.
-        cover_mtime = chapter_mtimes[0] if chapter_mtimes else 0
+        first_id = chapters[0]["id"]
+        if first_id in chapter_mtimes:
+            cover_mtime = chapter_mtimes[first_id]
+        else:
+            cover_mtime = previous["cover_mtime"] if previous else 0
 
     series_entry = {
         "id": series_id,
@@ -377,6 +403,25 @@ def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tu
         "info": _parse_series_info(series_path),
     }
     return series_entry, chapters_map
+
+
+def _signature_of(stat: os.stat_result) -> str:
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def file_signature(path: str) -> str | None:
+    """파일 내용이 바뀌었는지 알아보는 값(크기와 수정 시각). 읽지 못하면 None."""
+    try:
+        return _signature_of(os.stat(path))
+    except OSError:
+        return None
+
+
+def pair_signature(prev_signature: str | None, next_signature: str | None) -> str | None:
+    """겹침 캐시에 함께 저장하는, 비교한 두 회차 파일의 값. 하나라도 모르면 None."""
+    if prev_signature is None or next_signature is None:
+        return None
+    return f"{prev_signature}|{next_signature}"
 
 
 def _is_single_path_component(name: str) -> bool:
@@ -485,8 +530,16 @@ def iter_platform_series_streaming(platform: str):
         log.warning(f"경로 탐색 시도 차단: platform={platform!r}은 라이브러리 바로 아래 폴더 이름이 아님")
         return
     platform_path = os.path.join(LIBRARY_ROOT, platform)
-    if not os.path.isdir(platform_path):
+    # os.path.isdir는 모든 OSError를 False로 돌려줘서, 마운트가 끊긴 것(ENOTCONN, EIO 등)까지 "폴더 없음"이 되어 이
+    # 플랫폼의 시리즈가 모두 정리됐다. 정말 없는 경우만 없는 것으로 본다.
+    try:
+        if not S_ISDIR(os.stat(platform_path).st_mode):
+            return
+    except FileNotFoundError:
         return
+    except OSError as e:
+        e.filename = platform_path
+        raise PlatformWalkIncomplete(platform, platform_path, [e])
     # 폴더 목록을 읽다 난 오류. os.walk는 기본으로 이런 오류를 조용히 건너뛰어서, 하위 폴더를 못 읽었는데도
     # "끝까지 훑었다"로 끝나 그 아래 시리즈가 정리(prune) 대상이 되어 목록에서 사라졌다.
     walk_errors: list[OSError] = []

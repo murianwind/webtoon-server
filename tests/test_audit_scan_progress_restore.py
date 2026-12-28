@@ -271,7 +271,7 @@ def test_cached_overlap_is_ignored_when_the_previous_chapter_changes(client, lib
 
 
 def test_precompute_uses_platform_io_and_gives_up_on_a_stalled_platform(library, monkeypatch):
-    """GIVEN 네트워크 드라이브로 지정한 플랫폼에 회차 전환이 셋 있고, 첫 전환이 제한 시간을 넘긴 뒤 늦게 끝나는 상황"""
+    """GIVEN 네트워크 드라이브로 지정한 플랫폼에 회차 전환이 셋 있고, 첫 전환의 파일 읽기가 제한 시간을 넘긴 뒤 늦게 끝나는 상황"""
     monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
     for name in ("001.zip", "002.zip", "003.zip", "004.zip"):
         make_chapter_zip(str(library / "원드라이브" / "느린웹툰" / name))
@@ -282,48 +282,45 @@ def test_precompute_uses_platform_io_and_gives_up_on_a_stalled_platform(library,
     pairs = list(zip(chapters, chapters[1:]))
     used_platforms = []
     real_run = services.run_platform_io
-    running = []
-    max_running = []
 
     async def tracking_run(platform, func, *args):
         used_platforms.append(platform)
         return await real_run(platform, func, *args)
 
-    def compute(prev, nxt):
-        running.append(1)
-        max_running.append(len(running))
-        try:
-            if prev == pairs[0][0]["path"]:
-                time.sleep(0.5)  # 늘 제한 시간(0.2초)을 넘기는 전환
-            return 0
-        finally:
-            running.pop()
+    def read(prev, nxt):
+        if prev == pairs[0][0]["path"]:
+            time.sleep(0.5)  # 늘 제한 시간(0.2초)을 넘기는 전환
+        return [], [], 1
 
     monkeypatch.setattr(services, "run_platform_io", tracking_run)
     monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.2)
-    monkeypatch.setattr(overlap, "compute_overlap_pages", compute)
+    monkeypatch.setattr(overlap, "read_overlap_inputs", read)
 
     def cached():
         return [db.get_cached_overlap(b["id"], a["id"]) for a, b in pairs]
 
-    """WHEN 사전계산을 한 번 돌리면"""
-    asyncio.run(overlap.precompute_overlaps())
+    async def run():
+        """WHEN 사전계산을 한 번 돌리면"""
+        await overlap.precompute_overlaps()
 
-    """THEN 파일 작업은 플랫폼 전용 풀(run_platform_io)로 가고, 늦게 끝난 첫 전환의 값은 저장하며, 그 플랫폼의 나머지는 이번에 건너뛴다"""
-    assert used_platforms == ["원드라이브"]
-    assert cached() == [0, None, None]
+        """THEN 파일 작업은 플랫폼 전용 풀(run_platform_io)로 가고, 읽기를 기다리지 않고 그 플랫폼의 나머지는 건너뛴다"""
+        assert used_platforms == ["원드라이브"]
+        assert cached() == [None, None, None]
 
-    """AND 제한 시간을 넘긴 작업이 실제로 끝나기 전에 다음 계산을 시작하지 않는다(동시에 하나만)"""
-    assert max(max_running) == 1
+        """AND 늦게 읽힌 첫 전환은 계산해 저장한다"""
+        await asyncio.sleep(0.8)
+        assert cached() == [0, None, None]
 
-    """WHEN 다시 돌리면 THEN 남은 뒤 전환들이 계산된다(저장된 첫 전환은 다시 계산하지 않는다)"""
-    asyncio.run(overlap.precompute_overlaps())
-    assert cached() == [0, 0, 0]
-    assert used_platforms == ["원드라이브"] * 3
+        """WHEN 다시 돌리면 THEN 남은 뒤 전환들이 계산된다(저장된 첫 전환은 다시 계산하지 않는다)"""
+        await overlap.precompute_overlaps()
+        assert cached() == [0, 0, 0]
+        assert used_platforms == ["원드라이브"] * 3
+
+    asyncio.run(run())
 
 
 def test_a_timed_out_overlap_that_fails_is_skipped_from_then_on(library, monkeypatch):
-    """GIVEN 네트워크 드라이브 플랫폼에서 첫 전환이 제한 시간을 넘기고 끝내 실패하는 상황"""
+    """GIVEN 네트워크 드라이브 플랫폼에서 첫 전환의 읽기가 제한 시간을 넘기고 끝내 실패하는 상황"""
     monkeypatch.setenv("SLOW_PLATFORMS", "원드라이브")
     for name in ("001.zip", "002.zip", "003.zip"):
         make_chapter_zip(str(library / "원드라이브" / "실패웹툰" / name))
@@ -333,19 +330,23 @@ def test_a_timed_out_overlap_that_fails_is_skipped_from_then_on(library, monkeyp
     first_prev = chapters[0]["path"]
     calls = []
 
-    def compute(prev, nxt):
+    def read(prev, nxt):
         calls.append(prev)
         if prev == first_prev:
             time.sleep(0.3)
-            return None  # 계산 실패
-        return 0
+            return None  # 읽기 실패
+        return [], [], 1
 
     monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.1)
-    monkeypatch.setattr(overlap, "compute_overlap_pages", compute)
+    monkeypatch.setattr(overlap, "read_overlap_inputs", read)
 
-    """WHEN 사전계산을 두 번 돌리면"""
-    asyncio.run(overlap.precompute_overlaps())
-    asyncio.run(overlap.precompute_overlaps())
+    async def run():
+        """WHEN 사전계산을 두 번 돌리면(두 번째는 멈췄던 읽기가 끝난 뒤)"""
+        await overlap.precompute_overlaps()
+        await asyncio.sleep(0.4)
+        await overlap.precompute_overlaps()
+
+    asyncio.run(run())
 
     """THEN 실패한 첫 전환은 두 번째부터 건너뛰고, 뒤 전환은 계산된다"""
     assert calls.count(first_prev) == 1

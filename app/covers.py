@@ -8,6 +8,7 @@ import hashlib
 import io
 import logging
 import os
+import threading
 import zipfile
 
 from PIL import Image
@@ -15,6 +16,10 @@ from PIL import Image
 log = logging.getLogger("webtoon-server")
 
 COVER_MAX_WIDTH = 320
+
+# 네이티브 이미지 처리(Pillow, OpenCV)가 여러 스레드에서 동시에 돌면 세그폴트가 날 수 있어, 커버 생성과 겹침 비교의
+# 이미지 처리 구간만 이 락으로 직렬화한다. 파일 읽기는 락 밖에서 한다(멈춘 마운트가 락을 붙잡지 않도록).
+native_image_lock = threading.Lock()
 
 IMAGE_MEDIA_TYPES = {
     ".jpg": "image/jpeg",
@@ -99,6 +104,11 @@ def generate_and_cache_cover_from_file(series_id: str, source_mtime: float, file
 
 
 def _resize_and_compress(raw: bytes, ext: str, source_label: str) -> tuple[bytes, str] | None:
+    with native_image_lock:
+        return _resize_and_compress_locked(raw, ext, source_label)
+
+
+def _resize_and_compress_locked(raw: bytes, ext: str, source_label: str) -> tuple[bytes, str] | None:
     try:
         img = Image.open(io.BytesIO(raw))
         img.load()  # 헤더만 읽고 실제 픽셀 데이터(본문)는 못 읽은 경우까지 여기서 확실히 걸러낸다.

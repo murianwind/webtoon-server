@@ -1075,7 +1075,13 @@ async function appendChapter(chapter, { scrollToPage = null, skipPages = 0, know
 
   let pageCount = knownPageCount; // 호출한 쪽이 이미 /pages로 확인했으면(probeChapterPages) 같은 요청을 다시 하지 않는다
   if (pageCount === null) {
-    const res = await fetch(`/api/chapters/${encodeURIComponent(chapter.id)}/pages`);
+    // 실패는 결과로만 돌려준다 - 화면 전체를 오류로 덮을지(첫 회차) 끝에 안내만 붙일지(이어 붙이기)는 호출한 쪽이 정한다
+    let res;
+    try {
+      res = await fetch(`/api/chapters/${encodeURIComponent(chapter.id)}/pages`);
+    } catch (e) {
+      return { failed: true };
+    }
     if (!res.ok) {
       const errorBody = await res.json().catch(() => ({}));
       if (res.status === 403 && errorBody.detail && errorBody.detail.reason === "outside_allowed_reading_time") {
@@ -1085,10 +1091,11 @@ async function appendChapter(chapter, { scrollToPage = null, skipPages = 0, know
       if (res.status === 404 && errorBody.detail && errorBody.detail.reason === "chapter_file_missing") {
         return { missingMessage: errorBody.detail.message }; // 읽던 화면을 지울지 말지는 호출한 쪽이 정한다
       }
-      showError();
-      return;
+      return { failed: true };
     }
-    pageCount = (await res.json()).page_count || 0;
+    const body = await res.json().catch(() => null);
+    if (!body) return { failed: true };
+    pageCount = body.page_count || 0;
   }
   const startPage = Math.min(skipPages, Math.max(pageCount - 1, 0));
 
@@ -1176,6 +1183,7 @@ async function loadNextChapter() {
     const result = await appendChapter(next, { skipPages });
     if (result && result.missingMessage) showToast(result.missingMessage);
     if (result && result.timeRestricted) appendTimeRestrictedCard(result.timeRestricted);
+    if (result && result.failed) appendEndCard("다음 화를 불러오지 못했습니다. 새로고침하면 다시 시도합니다");
   } finally {
     isLoadingNext = false;
   }
@@ -1301,6 +1309,10 @@ async function jumpToChapter(ch) {
 
   beginPositioning();
   const result = await appendChapter(ch, { scrollToPage: 0, knownPageCount });
+  if (result && result.failed) {
+    revealPages();
+    showError();
+  }
   if (result && result.timeRestricted) {
     revealPages();
     showTimeRestrictedMessage(result.timeRestricted);
@@ -1404,6 +1416,10 @@ async function load() {
   if (initialPage > 0) beginPositioning();
 
   const result = await appendChapter(startChapter, { scrollToPage: initialPage });
+  if (result && result.failed) {
+    revealPages();
+    showError();
+  }
   if (result && result.missingMessage) showMissingFileMessage(result.missingMessage);
   if (result && result.timeRestricted) {
     revealPages();

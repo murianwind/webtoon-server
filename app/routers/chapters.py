@@ -84,6 +84,10 @@ async def chapter_pages(chapter_id: str, request: Request):
     return {"page_count": len(names)}
 
 
+def _overlap_signature(prev_path: str, next_path: str) -> str | None:
+    return scan.pair_signature(scan.file_signature(prev_path), scan.file_signature(next_path))
+
+
 @router.get("/api/chapters/{chapter_id}/overlap")
 async def chapter_overlap(chapter_id: str, request: Request):
     """
@@ -100,22 +104,27 @@ async def chapter_overlap(chapter_id: str, request: Request):
     if not prev_chapter:
         return {"skip_pages": 0}
 
-    cached = db.get_cached_overlap(chapter_id, prev_chapter["id"])
+    platform = series["platform"]
+    # 계산 전에 읽어 둔다 - 계산하는 동안 파일이 바뀌면 다음 조회에서 값이 어긋나 다시 계산한다
+    signature = await services.run_platform_io(platform, _overlap_signature, prev_chapter["path"], zip_path)
+    if signature is None:
+        # 파일이 옮겨지는 등으로 비교할 수 없으면 저장해 둔 값을 쓴다(읽은 이전 화를 아카이빙하고 재스캔하기 전)
+        return {"skip_pages": db.get_cached_overlap(chapter_id, prev_chapter["id"]) or 0}
+    cached = db.get_cached_overlap(chapter_id, prev_chapter["id"], signature)
     if cached is not None:
         return {"skip_pages": cached}
 
     # 이미지 두 장의 zip을 열어 비교하는 무거운 작업 - 네트워크 드라이브면 특히 오래 걸릴
     # 수 있어 격리된 스레드풀로 넘긴다.
-    platform = series["platform"]
     async with _overlap_limiter():
-        cached = db.get_cached_overlap(chapter_id, prev_chapter["id"])  # 줄 서서 기다리는 동안 다른 요청이 이미 계산해 뒀을 수 있다
+        cached = db.get_cached_overlap(chapter_id, prev_chapter["id"], signature)  # 줄 서서 기다리는 동안 다른 요청이 이미 계산해 뒀을 수 있다
         if cached is not None:
             return {"skip_pages": cached}
         skip_pages = await services.run_platform_io(platform, overlap.compute_overlap_pages, prev_chapter["path"], zip_path)
         if skip_pages is None:
             # 계산 자체가 실패했다(파일을 못 읽는 등). 이번에는 건너뛰지 않고 보여 주되, 캐시에 남기지 않아 다음에 다시 계산한다.
             return {"skip_pages": 0}
-        db.set_cached_overlap(chapter_id, prev_chapter["id"], skip_pages)
+        db.set_cached_overlap(chapter_id, prev_chapter["id"], skip_pages, signature)
     if skip_pages > 0:
         log.info(f"회차 겹침 감지: {chapter_id} 앞부분 {skip_pages}페이지가 이전 화와 중복 (자동 건너뜀)")
     return {"skip_pages": skip_pages}

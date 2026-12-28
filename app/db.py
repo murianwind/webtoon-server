@@ -59,10 +59,13 @@ def init_schema() -> None:
                 next_chapter_id TEXT PRIMARY KEY,
                 prev_chapter_id TEXT NOT NULL,
                 skip_pages INTEGER NOT NULL,
-                computed_at TEXT NOT NULL
+                computed_at TEXT NOT NULL,
+                file_signature TEXT
             )
             """
         )
+        if "file_signature" not in {row[1] for row in conn.execute("PRAGMA table_info(chapter_overlap)")}:
+            conn.execute("ALTER TABLE chapter_overlap ADD COLUMN file_signature TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS read_chapters (
@@ -275,29 +278,55 @@ def set_later_series_ids(series_ids: set[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def get_cached_overlap(next_chapter_id: str, prev_chapter_id: str) -> int | None:
+def get_cached_overlap(next_chapter_id: str, prev_chapter_id: str, file_signature: str | None = None) -> int | None:
     """저장된 겹침 값. 계산할 때의 이전 회차가 지금 이전 회차(prev_chapter_id)와 다르면 없는 것으로 본다 - 사이에 빠졌던
-    회차가 채워지거나 이전 회차가 지워지면 비교 대상이 바뀌었으므로 다시 계산해야 한다."""
+    회차가 채워지거나 이전 회차가 지워지면 비교 대상이 바뀌었으므로 다시 계산해야 한다.
+
+    file_signature(scan.pair_signature)를 주면 두 파일의 크기·수정 시각도 비교한다 - 같은 이름으로 다시 받은 파일은
+    회차 ID가 같아서 ID만으로는 알 수 없다."""
     with db_connection() as conn:
         row = conn.execute(
-            "SELECT skip_pages FROM chapter_overlap WHERE next_chapter_id = ? AND prev_chapter_id = ?",
+            "SELECT skip_pages, file_signature, computed_at FROM chapter_overlap "
+            "WHERE next_chapter_id = ? AND prev_chapter_id = ?",
             (next_chapter_id, prev_chapter_id),
         ).fetchone()
-    return row[0] if row else None
+        if not row:
+            return None
+        skip_pages, stored, computed_at = row
+        if file_signature is None or stored == file_signature:
+            return skip_pages
+        if stored is not None or not _unchanged_since(file_signature, computed_at):
+            return None
+        # 파일 값을 저장하기 전의 캐시. 계산한 뒤로 두 파일이 안 바뀌었으면 다시 계산하지 않고 값을 채워 둔다
+        # (업데이트 직후 라이브러리 전체를 다시 계산하지 않도록).
+        conn.execute(
+            "UPDATE chapter_overlap SET file_signature = ? WHERE next_chapter_id = ?", (file_signature, next_chapter_id)
+        )
+        conn.commit()
+    return skip_pages
 
 
-def set_cached_overlap(next_chapter_id: str, prev_chapter_id: str, skip_pages: int) -> None:
+def _unchanged_since(file_signature: str, computed_at: str) -> bool:
+    """두 파일의 수정 시각이 모두 computed_at(시간대 표시 없는 UTC) 이전인지."""
+    computed = datetime.fromisoformat(computed_at).replace(tzinfo=timezone.utc).timestamp()
+    return all(int(part.split(":")[1]) / 1e9 <= computed for part in file_signature.split("|"))
+
+
+def set_cached_overlap(
+    next_chapter_id: str, prev_chapter_id: str, skip_pages: int, file_signature: str | None = None
+) -> None:
     with db_connection() as conn:
         conn.execute(
             """
-            INSERT INTO chapter_overlap (next_chapter_id, prev_chapter_id, skip_pages, computed_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO chapter_overlap (next_chapter_id, prev_chapter_id, skip_pages, computed_at, file_signature)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(next_chapter_id) DO UPDATE SET
                 prev_chapter_id = excluded.prev_chapter_id,
                 skip_pages = excluded.skip_pages,
-                computed_at = excluded.computed_at
+                computed_at = excluded.computed_at,
+                file_signature = excluded.file_signature
             """,
-            (next_chapter_id, prev_chapter_id, skip_pages, utc_now_iso()),
+            (next_chapter_id, prev_chapter_id, skip_pages, utc_now_iso(), file_signature),
         )
         conn.commit()
 
