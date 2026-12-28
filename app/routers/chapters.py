@@ -108,7 +108,8 @@ async def chapter_overlap(chapter_id: str, request: Request):
     # 계산 전에 읽어 둔다 - 계산하는 동안 파일이 바뀌면 다음 조회에서 값이 어긋나 다시 계산한다
     signature = await services.run_platform_io(platform, _overlap_signature, prev_chapter["path"], zip_path)
     if signature is None:
-        return {"skip_pages": 0}  # 파일을 읽지 못하면 이번에는 건너뛰지 않는다
+        # 파일이 옮겨지는 등으로 비교할 수 없으면 저장해 둔 값을 쓴다(읽은 이전 화를 아카이빙하고 재스캔하기 전)
+        return {"skip_pages": db.get_cached_overlap(chapter_id, prev_chapter["id"]) or 0}
     cached = db.get_cached_overlap(chapter_id, prev_chapter["id"], signature)
     if cached is not None:
         return {"skip_pages": cached}

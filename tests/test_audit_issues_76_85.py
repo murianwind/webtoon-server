@@ -376,3 +376,64 @@ def test_restore_applies_excluded_list_even_when_joining_a_running_scan(client, 
     """AND 제외가 없는 백업을 복원하면 다시 보인다"""
     assert _restore(client, app_settings=[]).status_code == 200
     assert _only_series()["excluded"] is False
+
+
+# ── PR #86 리뷰 지적 ─────────────────────────────────────────────────
+
+
+def test_saved_overlap_is_used_when_the_previous_file_was_moved_away(client, library, monkeypatch):
+    """GIVEN 겹침 값이 저장된 두 회차에서, 읽은 이전 화 파일이 옮겨진 상태(재스캔 전)"""
+    paths, chapters = _two_chapters(library)
+    monkeypatch.setattr(overlap, "compute_overlap_pages", lambda *_: 2)
+    url = f"/api/chapters/{chapters[1]['id']}/overlap"
+    assert client.get(url).json() == {"skip_pages": 2}
+    os.remove(paths[0])
+
+    """WHEN 다음 화의 겹침을 조회하면 THEN 저장된 값을 쓴다"""
+    assert client.get(url).json() == {"skip_pages": 2}
+
+
+def _cover_targets(library, monkeypatch, slow="원격"):
+    for platform, title in ((slow, "가"), (slow, "나"), ("로컬", "다")):
+        make_chapter_zip(str(library / platform / title / "001.zip"))
+    monkeypatch.setenv("SLOW_PLATFORMS", slow)
+    for platform in (slow, "로컬"):
+        for _, series_entry, chapters_map in scan.iter_platform_series_streaming(platform):
+            catalog.add_series(series_entry, chapters_map)
+
+
+def test_covers_are_not_read_from_a_platform_with_a_hung_overlap_read(library, monkeypatch):
+    """GIVEN 네트워크 플랫폼의 겹침 읽기가 아직 돌아오지 않은 상태"""
+    _cover_targets(library, monkeypatch)
+    asked = []
+
+    async def fake_ensure(series):
+        asked.append(series["platform"])
+
+    monkeypatch.setattr(services, "ensure_cover_cached", fake_ensure)
+
+    async def run():
+        overlap._hung_reads["원격"] = asyncio.get_running_loop().create_future()
+        await services.precompute_covers()
+
+    """WHEN 커버를 사전 생성하면 THEN 그 플랫폼에는 읽기를 보내지 않는다"""
+    asyncio.run(run())
+    assert asked == ["로컬"]
+
+
+def test_a_timed_out_cover_skips_the_rest_of_that_network_platform(library, monkeypatch):
+    """GIVEN 네트워크 플랫폼의 커버 읽기가 제한 시간을 넘기는 상태"""
+    _cover_targets(library, monkeypatch)
+    asked = []
+
+    async def fake_ensure(series):
+        asked.append(series["platform"])
+        if series["platform"] == "원격":
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(services, "ensure_cover_cached", fake_ensure)
+    monkeypatch.setattr(services, "scan_timeout_for", lambda platform: 0.05)
+
+    """WHEN 커버를 사전 생성하면 THEN 그 플랫폼은 한 번만 시도하고 다른 플랫폼은 계속한다"""
+    asyncio.run(services.precompute_covers())
+    assert sorted(asked) == ["로컬", "원격"]

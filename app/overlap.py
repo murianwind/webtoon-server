@@ -64,6 +64,11 @@ _timed_out_pairs: set[tuple[str, str]] = set()
 _hung_reads: dict[str, "asyncio.Future"] = {}
 
 
+def hung_read_platforms() -> set[str]:
+    """제한 시간을 넘긴 겹침 읽기가 아직 끝나지 않은 플랫폼."""
+    return {platform for platform, read in _hung_reads.items() if not read.done()}
+
+
 def _stitch_gray_vertical(raw_pages: list[bytes]):
     """이미지 여러 장을 세로로 이어붙여 흑백 numpy 배열로 반환."""
     if not raw_pages:
@@ -203,7 +208,7 @@ async def precompute_overlaps() -> None:
         log.info(f"회차 겹침 사전 계산 시작 - {len(pending)}건")
         computed = 0
         found_overlaps = 0
-        stalled_platforms = {platform for platform, read in _hung_reads.items() if not read.done()}
+        stalled_platforms = hung_read_platforms()
         for platform, prev_chapter, next_chapter, signature in pending:
             if computed % _SETTING_CHECK_BATCH_SIZE == 0 and not db.get_setting(
                 "overlap_precompute_enabled", "true"

@@ -696,7 +696,12 @@ async def precompute_covers() -> None:
         if not series_list:
             return
         generated = 0
+        # 파일 읽기가 멈춘 네트워크 플랫폼에는 더 보내지 않는다 - 제한 시간이 지나도 스레드는 계속 묶여서, 몇 개면 전용
+        # 스레드풀이 가득 차 다른 네트워크 플랫폼의 열람·스캔까지 기다리게 된다
+        stalled_platforms = overlap.hung_read_platforms()
         for series in series_list:
+            if series["platform"] in stalled_platforms:
+                continue
             timeout = scan_timeout_for(series["platform"])
             try:
                 # 응답 없는 네트워크 파일 하나 때문에 이 작업 전체가 멈춰버리면 안 된다 -
@@ -710,6 +715,8 @@ async def precompute_covers() -> None:
                     f"커버 사전 생성이 {timeout}초를 넘겨 건너뜀: "
                     f"{series['id']} ({series['title']}) - 다음 재스캔에서 다시 시도됨"
                 )
+                if scan.is_slow_platform(series["platform"]):
+                    stalled_platforms.add(series["platform"])
             except Exception:
                 log.exception(f"커버 사전 생성 실패 (건너뛰고 계속): {series['id']}")
         log.info(f"커버 사전 생성 완료 - {generated}/{len(series_list)}건")
