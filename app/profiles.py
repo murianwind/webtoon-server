@@ -238,13 +238,19 @@ def export_all() -> dict:
     }
 
 
-def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, blocked_rows: list, conn=None) -> int:
+def import_all(profile_rows: list, filter_rows: list, allowed_rows: list, blocked_rows: list | None, conn=None) -> int:
     """기존 프로필 관련 데이터를 전부 지우고 백업 내용으로 교체한다. 프로필 자체를
     통째로 교체해야 토큰(공유 링크)까지 원래 그대로 복원된다 - 그래야 가족들한테
-    나눠준 링크가 복원 후에도 그대로 유지된다. 반환값은 복원된 프로필 수."""
+    나눠준 링크가 복원 후에도 그대로 유지된다. 반환값은 복원된 프로필 수.
+
+    blocked_rows가 None이면 차단 항목이 없는 옛 백업이므로, 복원되는 프로필의 지금 차단 목록을 그대로 둔다."""
     if conn is None:  # conn을 받았으면 호출한 쪽(복원)이 스키마 보장과 트랜잭션을 맡는다
         init_schema()
     with db.transaction(conn) as conn:
+        if blocked_rows is None:
+            current = conn.execute("SELECT profile_id, series_id FROM profile_blocked_series").fetchall()
+            restored_ids = {row["id"] for row in profile_rows if "id" in row}
+            blocked_rows = [{"profile_id": p, "series_id": s} for p, s in current if p in restored_ids]
         conn.execute("DELETE FROM profile_allowed_series")
         conn.execute("DELETE FROM profile_blocked_series")
         conn.execute("DELETE FROM profile_browse_filters")

@@ -1,7 +1,7 @@
 """
 주간 점검 이슈(2026-12) 재현 테스트 - 공유 프로필 접속 시간, 기기, 삭제.
 
-#50 자정을 넘기는 접속 시간대는 항상 차단됨 → 그날 안(00:00~24:00)에서만 받고, 시작 ≥ 끝이면 저장 400(사용자 결정 Q9)
+#50 자정을 넘기는 접속 시간대는 항상 차단됨 → 저장은 그날 안(00:00~24:00)만, 시작 = 끝이면 400. 자정 넘김 입력은 #81에서 두 요일로 나눠 저장
 #55 접속 시간 설정 안내문이 서버 동작과 반대임 → 안내문대로: 체크 안 한 요일은 제한 없음(사용자 결정 Q8)
 #57 쿠키 없는 요청이 모두 기기로 자동 등록되어 2대 제한 슬롯을 소모함
 #58 프로필을 삭제해도 설정, 접속 시간대, 요청 내역이 남음
@@ -76,7 +76,6 @@ def test_unchecked_days_are_unrestricted_and_checked_days_follow_their_window(pr
 @pytest.mark.parametrize(
     "window",
     [
-        {"day_of_week": 0, "start_minute": 22 * 60, "end_minute": 2 * 60},  # 자정을 넘김
         {"day_of_week": 0, "start_minute": 19 * 60, "end_minute": 19 * 60},  # 시작 = 끝
         {"day_of_week": 0, "start_minute": 0, "end_minute": 24 * 60 + 1},  # 24:00 넘음
         {"day_of_week": 7, "start_minute": 0, "end_minute": 60},  # 없는 요일

@@ -375,6 +375,13 @@ async def scan_platforms(scope: str = "all") -> tuple[dict, dict]:
     return catalog.get_series_map(), catalog.get_chapters_map()
 
 
+def reapply_excluded_flags() -> None:
+    """카탈로그에 이미 있는 시리즈의 excluded 플래그를 지금 제외 목록에 맞춘다(디스크를 읽지 않는다)."""
+    excluded_ids = {scan.make_id(platform, ref) for platform, ref in db.get_excluded_series()}
+    for series_id, series in catalog.get_series_map().items():
+        series["excluded"] = series_id in excluded_ids
+
+
 async def scan_all_platforms_incrementally() -> tuple[dict, dict]:
     """라이브러리 전체를 스캔한다(로컬·네트워크 레인 모두). 이미 스캔 중이면 새로 시작하지 않고 그 스캔이 끝나기를 기다려 같은 결과를 받는다."""
     return await scan_platforms("all")

@@ -140,7 +140,7 @@ async def import_backup(body: RestorePayload):
                 0 if body.profiles is None
                 else profiles.import_all(
                     body.profiles, body.profile_browse_filters or [], body.profile_allowed_series or [],
-                    body.profile_blocked_series or [], conn=conn,
+                    body.profile_blocked_series, conn=conn,
                 )
             )
             profile_progress_count = (
@@ -154,6 +154,7 @@ async def import_backup(body: RestorePayload):
                 0 if body.profile_time_windows is None
                 else profile_time_restrictions.import_all(body.profile_time_windows, conn=conn)
             )
+            profile_time_restrictions.migrate_overnight_windows(conn=conn)  # 예전 백업의 자정 넘김 구간
             access_requests_count = (
                 0 if body.access_requests is None else access_requests.import_all(body.access_requests, conn=conn)
             )
@@ -172,7 +173,10 @@ async def import_backup(body: RestorePayload):
         )
 
     # 라이브러리 등록(제외 목록) 상태도 복원됐을 수 있으니 다시 스캔해서 반영
+    # 진행 중인 스캔에 합류하면 이미 훑은 폴더는 다시 읽지 않으므로, 제외 플래그는 먼저 직접 맞춘다
+    services.reapply_excluded_flags()
     await services.scan_all_platforms_incrementally()
+    services.reapply_excluded_flags()  # 커밋과 겹쳐 옛 제외 목록으로 반영된 폴더까지 맞춘다
 
     log.info(
         f"백업 복원 완료 - progress {progress_count}건, settings {settings_count}건, "

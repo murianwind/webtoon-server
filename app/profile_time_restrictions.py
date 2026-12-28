@@ -1,18 +1,22 @@
 """
 프로필별 "리더만" 막는 접속 가능 시간대(요일+시간). 시간대를 정한 요일만 그 시간에 읽을 수 있고, 시간대를 정하지 않은
 요일은 제한이 없다(예: 월~금 19~21시로 정하면 토·일은 하루 종일). 창을 하나도 안 설정한 프로필은 제한이 아예 없다.
-시간대는 그날 안(00:00~24:00)에서만 정한다 - 자정을 넘기는 구간은 받지 않는다(validate_windows).
+저장하는 구간은 모두 그날 안(00:00~24:00)이다. 자정을 넘기는 구간(22:00~02:00)은 입력은 받되 두 요일의 구간으로
+나눠 저장한다(split_overnight). 예전에 저장한 값도 서버 시작과 백업 복원 때 같은 방식으로 나눈다.
 
 지금 읽고 있는 회차(그 프로필의 이어보기 포인터가 가리키는 회차)는 창 밖이어도 예외로
 계속 볼 수 있게 하는데, 그 판단은 이 모듈이 아니라 access_control.py가 profile_progress와
 함께 조합해서 한다 - 이 모듈은 "지금이 허용 시간인지"만 안다.
 """
 
+import logging
 import os
 import sqlite3
 from datetime import datetime
 
 from . import db
+
+log = logging.getLogger("webtoon-server")
 
 
 def init_schema() -> None:
@@ -44,9 +48,62 @@ class InvalidTimeWindow(ValueError):
 _DAY_NAMES = ("월", "화", "수", "목", "금", "토", "일")
 
 
+def split_overnight(windows: list[dict]) -> list[dict]:
+    """자정을 넘기는(시작 > 끝) 구간을 "그 요일 시작~24:00"과 "다음 날 00:00~끝"(일→월 순환)으로 나눈다.
+
+    다음 날에 원래(변환 전) 구간이 하나도 없으면 00:00~끝은 더하지 않는다 - 구간이 없는 요일은 제한이 없는데, 더하면
+    오히려 그 요일 대부분이 막히기 때문이다. 나눈 결과가 겹치면 합친다. 넘기는 구간이 없으면 그대로 돌려준다."""
+    if not any(w["start_minute"] > w["end_minute"] for w in windows):
+        return windows
+    original_days = {w["day_of_week"] for w in windows}
+    pieces = []
+    for w in windows:
+        day, start, end = w["day_of_week"], w["start_minute"], w["end_minute"]
+        if start <= end:
+            pieces.append((day, start, end))
+            continue
+        pieces.append((day, start, MINUTES_PER_DAY))
+        next_day = (day + 1) % 7
+        if next_day in original_days:
+            pieces.append((next_day, 0, end))
+    merged: list[list[int]] = []
+    for day, start, end in sorted(pieces):
+        if merged and merged[-1][0] == day and start <= merged[-1][2]:
+            merged[-1][2] = max(merged[-1][2], end)
+        else:
+            merged.append([day, start, end])
+    return [{"day_of_week": d, "start_minute": s, "end_minute": e} for d, s, e in merged]
+
+
+def migrate_overnight_windows(conn=None) -> int:
+    """저장돼 있는 자정 넘김 구간을 나눈다(여러 번 돌려도 결과가 같다). 반환값은 바꾼 프로필 수."""
+    with db.transaction(conn) as conn:
+        rows = conn.execute(
+            "SELECT profile_id, day_of_week, start_minute, end_minute FROM profile_time_windows"
+        ).fetchall()
+        by_profile: dict[str, list[dict]] = {}
+        unreadable: set[str] = set()
+        for profile_id, day, start, end in rows:
+            if not all(isinstance(v, int) for v in (day, start, end)):
+                unreadable.add(profile_id)  # 형식이 어긋난 값이 섞인 프로필은 건드리지 않는다
+                continue
+            by_profile.setdefault(profile_id, []).append(
+                {"day_of_week": day, "start_minute": start, "end_minute": _end_minute(end)}
+            )
+        changed = 0
+        for profile_id, windows in by_profile.items():
+            split = split_overnight(windows)
+            if split is windows or profile_id in unreadable:
+                continue
+            _replace_windows(conn, profile_id, split)
+            log.info(f"자정을 넘기는 접속 시간대를 요일별 구간으로 나눴습니다 - 프로필 {profile_id}")
+            changed += 1
+    return changed
+
+
 def validate_windows(windows: list[dict]) -> list[dict]:
-    """저장 전에 시간대를 검사해 정리된 목록을 돌려준다. 그날 안에서만: 시작 0~23:59, 끝 0:01~24:00(1440), 시작 < 끝.
-    시작이 끝과 같거나 늦으면(자정을 넘기는 22:00~02:00 같은 구간 포함) InvalidTimeWindow."""
+    """저장 전에 시간대를 검사해 저장할 목록을 돌려준다. 시작 0~23:59, 끝 0:01~24:00(1440), 시작 ≠ 끝.
+    시작이 끝보다 늦으면(22:00~02:00) 자정을 넘기는 구간으로 보고 두 요일로 나눈다(split_overnight)."""
     cleaned = []
     for window in windows:
         try:
@@ -59,24 +116,26 @@ def validate_windows(windows: list[dict]) -> list[dict]:
             raise InvalidTimeWindow("요일 값이 올바르지 않습니다.")
         if not (0 <= start < MINUTES_PER_DAY and 0 < end <= MINUTES_PER_DAY):
             raise InvalidTimeWindow(f"{_DAY_NAMES[day]}요일 시간은 00:00~24:00 안에서 정해야 합니다.")
-        if start >= end:
-            raise InvalidTimeWindow(
-                f"{_DAY_NAMES[day]}요일: 시작 시간이 끝 시간보다 빨라야 합니다(그날 안에서만 정할 수 있어요. 자정까지면 끝을 00:00으로 두세요)."
-            )
+        if start == end:
+            raise InvalidTimeWindow(f"{_DAY_NAMES[day]}요일: 시작 시간과 끝 시간이 같을 수 없습니다.")
         cleaned.append({"day_of_week": day, "start_minute": start, "end_minute": end})
-    return cleaned
+    return split_overnight(cleaned)
 
 
 def set_time_windows(profile_id: str, windows: list[dict]) -> None:
     """통째로 교체한다. windows는 [{"day_of_week": 0-6(월=0), "start_minute": 0-1439,
     "end_minute": 1-1440}, ...] 형태(validate_windows로 검사한 값). 빈 리스트면 "제한 없음"이 된다."""
     with db.db_connection() as conn:
-        conn.execute("DELETE FROM profile_time_windows WHERE profile_id = ?", (profile_id,))
-        conn.executemany(
-            "INSERT INTO profile_time_windows (profile_id, day_of_week, start_minute, end_minute) VALUES (?, ?, ?, ?)",
-            [(profile_id, w["day_of_week"], w["start_minute"], w["end_minute"]) for w in windows],
-        )
+        _replace_windows(conn, profile_id, windows)
         conn.commit()
+
+
+def _replace_windows(conn, profile_id: str, windows: list[dict]) -> None:
+    conn.execute("DELETE FROM profile_time_windows WHERE profile_id = ?", (profile_id,))
+    conn.executemany(
+        "INSERT INTO profile_time_windows (profile_id, day_of_week, start_minute, end_minute) VALUES (?, ?, ?, ?)",
+        [(profile_id, w["day_of_week"], w["start_minute"], w["end_minute"]) for w in windows],
+    )
 
 
 def _end_minute(stored: int) -> int:

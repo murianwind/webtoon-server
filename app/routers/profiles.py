@@ -154,13 +154,13 @@ def get_browse_filters(profile_id: str):
 
 
 class TimeWindowsIn(BaseModel):
-    # [{"day_of_week": 0-6(월=0), "start_minute": 0-1439, "end_minute": 1-1440(24:00)}, ...] - 그날 안, 시작 < 끝
+    # [{"day_of_week": 0-6(월=0), "start_minute": 0-1439, "end_minute": 1-1440(24:00)}, ...] - 시작 > 끝이면 다음 날로 넘어가는 구간
     windows: list[dict]
 
 
 @router.put("/api/admin/profiles/{profile_id}/time-windows")
 def set_time_windows(profile_id: str, body: TimeWindowsIn):
-    """리더(회차 페이지)만 막는 접속 가능 시간대. 빈 목록이면 제한 없음. 자정을 넘기거나 시작이 끝보다 늦으면 400."""
+    """리더(회차 페이지)만 막는 접속 가능 시간대. 빈 목록이면 제한 없음. 자정을 넘기는 구간은 두 요일로 나눠 저장한다."""
     if profiles.get_profile(profile_id) is None:
         raise HTTPException(404, "profile not found")
     try:

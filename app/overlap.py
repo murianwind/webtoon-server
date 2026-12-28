@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import catalog, db, scan
+from . import catalog, covers, db, scan
 from .scan import list_zip_image_names
 
 log = logging.getLogger("webtoon-server")
@@ -59,15 +59,16 @@ _precompute_lock = asyncio.Lock()
 _timed_out_pairs: set[tuple[str, str]] = set()
 
 
-def _stitch_gray_vertical(zip_path: str, image_names: list[str]):
-    """zip 안의 이미지 여러 장을 세로로 이어붙여 흑백 numpy 배열로 반환."""
-    if not image_names:
+# 제한 시간을 넘겨 두고 간 읽기(플랫폼 → 아직 끝나지 않은 future). 끝나기 전에는 그 플랫폼의 읽기를 새로 시작하지 않는다
+# - 멈춘 마운트에 재스캔마다 스레드가 하나씩 더 묶이는 것을 막는다.
+_hung_reads: dict[str, "asyncio.Future"] = {}
+
+
+def _stitch_gray_vertical(raw_pages: list[bytes]):
+    """이미지 여러 장을 세로로 이어붙여 흑백 numpy 배열로 반환."""
+    if not raw_pages:
         return None
-    images = []
-    with zipfile.ZipFile(zip_path) as zf:
-        for name in image_names:
-            raw = zf.read(name)
-            images.append(Image.open(io.BytesIO(raw)).convert("L"))
+    images = [Image.open(io.BytesIO(raw)).convert("L") for raw in raw_pages]
     width = images[0].width
     total_height = sum(image.height for image in images)
     canvas = Image.new("L", (width, total_height))
@@ -80,25 +81,37 @@ def _stitch_gray_vertical(zip_path: str, image_names: list[str]):
     return np.array(canvas)
 
 
-def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int | None:
-    """다음 화 zip 맨 앞부터 몇 장이 이전 화 zip 끝부분과 겹치는지 계산. 계산 자체가 실패하면(파일을 못 읽음 등) None -
-    "겹침 없음"(0)과 구분해서, 호출하는 쪽이 실패한 결과를 캐시에 영구히 남기지 않게 한다."""
+def read_overlap_inputs(prev_zip_path: str, next_zip_path: str) -> tuple[list[bytes], list[bytes], int] | None:
+    """겹침 비교에 필요한 것만 파일에서 읽는다(이전 화 끝 페이지들, 다음 화 앞 페이지들, 다음 화 전체 페이지 수).
+    이미지 처리는 하지 않는다. 읽지 못하면 None."""
     try:
         prev_names = list_zip_image_names(prev_zip_path)
         next_names = list_zip_image_names(next_zip_path)
         if not prev_names or not next_names:
-            return 0
-
-        search_image = _stitch_gray_vertical(prev_zip_path, prev_names[-OVERLAP_TAIL_PAGES:])
-        if search_image is None:
-            return 0
-
-        # 먼저 각 페이지별로 "가장 비슷한 위치와 그때의 점수"를 전부 구해둔다 - 판단은
-        # 그 다음 단계(위치 순차성 확인)에서 한다.
-        candidates = []  # (매칭된 y 위치, 매칭 점수, 이 페이지의 높이)
+            return [], [], len(next_names)
+        with zipfile.ZipFile(prev_zip_path) as zf:
+            tail = [zf.read(name) for name in prev_names[-OVERLAP_TAIL_PAGES:]]
         with zipfile.ZipFile(next_zip_path) as zf:
-            for name in next_names[:OVERLAP_MAX_CHECK]:
-                raw = zf.read(name)
+            head = [zf.read(name) for name in next_names[:OVERLAP_MAX_CHECK]]
+        return tail, head, len(next_names)
+    except Exception as e:
+        log.warning(f"회차 간 겹침 감지 실패, 건너뛰지 않음(다음에 다시 계산): {e}")
+        return None
+
+
+def match_overlap(inputs: tuple[list[bytes], list[bytes], int]) -> int | None:
+    """읽어 온 페이지로 겹치는 페이지 수를 계산한다(네이티브 이미지 처리 구간). 실패하면 None."""
+    tail, head, next_count = inputs
+    try:
+        with covers.native_image_lock:
+            search_image = _stitch_gray_vertical(tail)
+            if search_image is None:
+                return 0
+
+            # 먼저 각 페이지별로 "가장 비슷한 위치와 그때의 점수"를 전부 구해둔다 - 판단은
+            # 그 다음 단계(위치 순차성 확인)에서 한다.
+            candidates = []  # (매칭된 y 위치, 매칭 점수, 이 페이지의 높이)
+            for raw in head:
                 template = np.array(Image.open(io.BytesIO(raw)).convert("L"))
                 if template.shape[0] > search_image.shape[0] or template.shape[1] != search_image.shape[1]:
                     break
@@ -122,12 +135,36 @@ def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int | None:
             return 0
 
         # 회차 전체가 겹친다고 나오면 뭔가 잘못된 것 - 안전하게 최소 1장은 남김
-        if matched_count >= len(next_names):
-            matched_count = len(next_names) - 1
+        if matched_count >= next_count:
+            matched_count = next_count - 1
         return max(matched_count, 0)
     except Exception as e:
         log.warning(f"회차 간 겹침 감지 실패, 건너뛰지 않음(다음에 다시 계산): {e}")
         return None
+
+
+def compute_overlap_pages(prev_zip_path: str, next_zip_path: str) -> int | None:
+    """다음 화 zip 맨 앞부터 몇 장이 이전 화 zip 끝부분과 겹치는지 계산. 계산 자체가 실패하면(파일을 못 읽음 등) None -
+    "겹침 없음"(0)과 구분해서, 호출하는 쪽이 실패한 결과를 캐시에 영구히 남기지 않게 한다."""
+    inputs = read_overlap_inputs(prev_zip_path, next_zip_path)
+    return None if inputs is None else match_overlap(inputs)
+
+
+def _finish_late_read(read: "asyncio.Future", pair: tuple[str, str], signature: str) -> None:
+    """제한 시간을 넘긴 읽기가 뒤늦게 끝나면: 읽었으면 계산해 저장하고, 실패했으면 그 전환은 다음부터 건너뛴 채로 둔다."""
+    if read.cancelled() or read.exception() is not None or read.result() is None:
+        return
+    inputs = read.result()
+
+    async def save() -> None:
+        skip_pages = await asyncio.to_thread(match_overlap, inputs)
+        if skip_pages is not None:
+            db.set_cached_overlap(pair[1], pair[0], skip_pages, signature)
+            _timed_out_pairs.discard(pair)
+
+    from . import services
+
+    services.spawn_background(save())
 
 
 async def precompute_overlaps() -> None:
@@ -137,12 +174,11 @@ async def precompute_overlaps() -> None:
     이미 실행 중이면 중복 실행하지 않는다.
 
     파일 작업은 services.run_platform_io로 보낸다 - 네트워크 드라이브 플랫폼은 전용 스레드풀에서 돌아 로컬 작업을 막지
-    않는다. 네트워크 드라이브 플랫폼의 계산 하나는 스캔과 같은 제한 시간(services.scan_timeout_for)까지만 기다린다(로컬은
-    제한 없음). 넘기면 이번 사전계산에서는 마운트가 멈췄을 가능성이 커서 그 플랫폼의 나머지를 건너뛴다(리더가 열 때 그
-    자리에서 계산된다). 다만 기다리기를 그만둬도 스레드 안의 이미지 처리(OpenCV)는 계속 돌 수 있어서, 그 작업이 실제로
-    끝날 때까지는 다음 이미지 작업(다른 계산, 커버 생성)을 시작하지 않는다 - 네이티브 이미지 처리가 동시에 돌면 세그폴트가
-    날 수 있다(services._run_precompute 설명 참고). 늦게라도 끝까지 계산됐으면 그 값을 저장하고, 끝내 실패했으면 그 전환을
-    기억해 다음 사전계산부터 건너뛴다.
+    않는다. 네트워크 드라이브 플랫폼은 파일 읽기와 이미지 처리를 나눠, 읽기만 스캔과 같은 제한 시간
+    (services.scan_timeout_for)까지 기다린다(로컬은 제한 없음). 넘기면 마운트가 멈췄을 가능성이 커서 이번 사전계산에서는
+    그 플랫폼의 나머지를 건너뛰고(리더가 열 때 그 자리에서 계산된다) 읽기를 기다리지 않는다 - 영영 안 돌아와도 다른
+    플랫폼의 사전계산은 계속된다. 이미지 처리가 동시에 돌지 않게 하는 것은 covers.native_image_lock이 맡는다. 늦게라도
+    읽기가 끝나면 계산해 저장한다.
     """
     from . import services  # services가 이 모듈을 불러오므로 실행 시점에 가져온다(순환 import 방지)
 
@@ -153,10 +189,13 @@ async def precompute_overlaps() -> None:
         for series in catalog.get_series_map().values():
             chapters = series["chapters"]
             for i in range(1, len(chapters)):
-                if (chapters[i - 1]["id"], chapters[i]["id"]) in _timed_out_pairs:
+                prev_chapter, next_chapter = chapters[i - 1], chapters[i]
+                if (prev_chapter["id"], next_chapter["id"]) in _timed_out_pairs:
                     continue
-                if db.get_cached_overlap(chapters[i]["id"], chapters[i - 1]["id"]) is None:
-                    pending.append((series["platform"], chapters[i - 1], chapters[i]))
+                # 스캔이 읽어 둔 파일 값으로 비교한다(여기서 파일을 다시 읽지 않는다)
+                signature = scan.pair_signature(prev_chapter.get("signature"), next_chapter.get("signature"))
+                if db.get_cached_overlap(next_chapter["id"], prev_chapter["id"], signature) is None:
+                    pending.append((series["platform"], prev_chapter, next_chapter, signature))
 
         if not pending:
             return
@@ -164,8 +203,8 @@ async def precompute_overlaps() -> None:
         log.info(f"회차 겹침 사전 계산 시작 - {len(pending)}건")
         computed = 0
         found_overlaps = 0
-        stalled_platforms: set[str] = set()
-        for platform, prev_chapter, next_chapter in pending:
+        stalled_platforms = {platform for platform, read in _hung_reads.items() if not read.done()}
+        for platform, prev_chapter, next_chapter, signature in pending:
             if computed % _SETTING_CHECK_BATCH_SIZE == 0 and not db.get_setting(
                 "overlap_precompute_enabled", "true"
             ) == "true":
@@ -181,28 +220,31 @@ async def precompute_overlaps() -> None:
                     f"겹침 계산 중 ({computed + 1}/{len(pending)}): "
                     f"'{prev_chapter['label']}' -> '{next_chapter['label']}' (회차ID {next_chapter['id']})"
                 )
-                timeout = services.scan_timeout_for(platform) if scan.is_slow_platform(platform) else None
-                work = asyncio.ensure_future(
-                    services.run_platform_io(platform, compute_overlap_pages, prev_chapter["path"], next_chapter["path"])
-                )
-                try:
-                    skip_pages = await asyncio.wait_for(asyncio.shield(work), timeout=timeout)
-                except asyncio.TimeoutError:
-                    stalled_platforms.add(platform)
-                    log.warning(
-                        f"'{platform}' 겹침 계산 하나가 {timeout}초를 넘겨 이번 사전계산에서는 이 플랫폼의 나머지를 건너뜀"
-                        f"(마운트 상태 확인 필요, 리더가 열 때 그 자리에서 계산됨): {next_chapter['id']}"
+                if scan.is_slow_platform(platform):
+                    timeout = services.scan_timeout_for(platform)
+                    read = asyncio.ensure_future(
+                        services.run_platform_io(platform, read_overlap_inputs, prev_chapter["path"], next_chapter["path"])
                     )
-                    # 이미 돌고 있는 이미지 처리가 끝날 때까지는 다음 이미지 작업을 시작하지 않는다
-                    (late_result,) = await asyncio.gather(work, return_exceptions=True)
-                    if isinstance(late_result, int):
-                        # 느렸지만 끝까지 계산됐다 - 저장하면 다음 사전계산의 대상에서 빠지고 리더도 다시 계산하지 않는다
-                        db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], late_result)
-                    else:
-                        _timed_out_pairs.add((prev_chapter["id"], next_chapter["id"]))  # 끝내 실패한 전환만 다음부터 건너뛴다
-                    continue
+                    done, _ = await asyncio.wait({read}, timeout=timeout)
+                    if not done:
+                        stalled_platforms.add(platform)
+                        _hung_reads[platform] = read
+                        pair = (prev_chapter["id"], next_chapter["id"])
+                        _timed_out_pairs.add(pair)
+                        read.add_done_callback(lambda f, p=pair, s=signature: _finish_late_read(f, p, s))
+                        log.warning(
+                            f"'{platform}' 겹침 계산의 파일 읽기가 {timeout}초를 넘겨 이번 사전계산에서는 이 플랫폼의 나머지를 건너뜀"
+                            f"(마운트 상태 확인 필요, 리더가 열 때 그 자리에서 계산됨): {next_chapter['id']}"
+                        )
+                        continue
+                    inputs = read.result()
+                    skip_pages = None if inputs is None else await asyncio.to_thread(match_overlap, inputs)
+                else:
+                    skip_pages = await services.run_platform_io(
+                        platform, compute_overlap_pages, prev_chapter["path"], next_chapter["path"]
+                    )
                 if skip_pages is not None:  # 실패(None)는 캐시에 남기지 않는다 - 다음 사전계산이나 리더가 다시 계산
-                    db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], skip_pages)
+                    db.set_cached_overlap(next_chapter["id"], prev_chapter["id"], skip_pages, signature)
                 computed += 1
                 if skip_pages:
                     found_overlaps += 1

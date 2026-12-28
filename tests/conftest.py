@@ -26,7 +26,7 @@ os.environ.setdefault("LIBRARY_ROOT", "/tmp/webtoon_test_unused_library")
 os.environ.setdefault("DB_PATH", "/tmp/webtoon_test_unused_progress.db")
 os.makedirs(os.environ["LIBRARY_ROOT"], exist_ok=True)
 
-from app import catalog, db, scan, services  # noqa: E402
+from app import catalog, db, overlap, scan, services  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -76,6 +76,8 @@ def fresh_precompute_lock(monkeypatch):
 
     monkeypatch.setattr(services, "_global_precompute_lock", asyncio.Lock())
     monkeypatch.setattr(services, "_post_scan_precompute_waiting", False)  # 대기 상태에서 중단된 테스트가 다음 테스트에 남기지 않게
+    monkeypatch.setattr(overlap, "_hung_reads", {})  # 닫힌 루프의 future가 다음 테스트에서 "아직 멈춰 있음"으로 남지 않게
+    monkeypatch.setattr(overlap, "_timed_out_pairs", set())
 
 
 @pytest.fixture

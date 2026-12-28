@@ -74,6 +74,7 @@ def _init_schemas() -> None:
         profile_progress.init_schema()
         profile_settings.init_schema()
         profile_time_restrictions.init_schema()
+        profile_time_restrictions.migrate_overnight_windows()
         profile_devices.init_schema()
         access_requests.move_rejected_to_blocked()
 
