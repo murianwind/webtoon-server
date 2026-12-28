@@ -38,7 +38,7 @@ def test_next_chapter_failure_keeps_the_reading_screen(reader_url, page: Page, f
     """WHEN 1화를 읽다가 다음 화를 이어 불러오면"""
     page.goto(url)
     expect(page.locator(f'#pages img[data-chapter="{chapters[0]["id"]}"]')).to_have_count(3)
-    page.evaluate("loadNextChapter()")
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")  # 직접 부르면 화면의 자동 로드와 겹쳐 두 번 불릴 수 있다
 
     """THEN 읽던 페이지는 남고, 끝에 안내가 붙는다"""
     expect(page.locator("#pages .next-card")).to_contain_text("다음 화를 불러오지 못했습니다")
