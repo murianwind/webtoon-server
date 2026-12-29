@@ -101,14 +101,17 @@ def profiles_allowed_ids(profile: dict | None) -> set[str] | None:
 
 
 def _find_series_by_title(series: str, platform: str | None) -> dict | None:
-    """시리즈 폴더명(과 선택적으로 플랫폼 폴더명)으로 시리즈를 찾는다. lookup 계열 API가 공유한다."""
-    for candidate in catalog.get_series_map().values():
-        if candidate["title"] != series:
-            continue
-        if platform is not None and candidate["platform"] != platform:
-            continue
-        return candidate
-    return None
+    """시리즈 폴더명(과 선택적으로 플랫폼 폴더명)으로 시리즈를 찾는다. lookup 계열 API가 공유한다.
+
+    같은 이름이 여럿이면 관리자 목록에서 제외(숨김)하지 않은 것을 먼저 고른다 - 관리자가 실제로 읽는 쪽이
+    그쪽이다. 제외한 것밖에 없으면 그것을 돌려준다.
+    """
+    matches = [
+        candidate
+        for candidate in catalog.get_series_map().values()
+        if candidate["title"] == series and (platform is None or candidate["platform"] == platform)
+    ]
+    return next((c for c in matches if not c.get("excluded")), matches[0] if matches else None)
 
 
 @router.get("/api/lookup/latest", dependencies=[Depends(access_control.require_admin)])
