@@ -103,15 +103,21 @@ def profiles_allowed_ids(profile: dict | None) -> set[str] | None:
 def _find_series_by_title(series: str, platform: str | None) -> dict | None:
     """시리즈 폴더명(과 선택적으로 플랫폼 폴더명)으로 시리즈를 찾는다. lookup 계열 API가 공유한다.
 
-    같은 이름이 여럿이면 관리자 목록에서 제외(숨김)하지 않은 것을 먼저 고른다 - 관리자가 실제로 읽는 쪽이
-    그쪽이다. 제외한 것밖에 없으면 그것을 돌려준다.
+    같은 이름이 여럿이면 관리자 목록에서 제외(숨김)하지 않은 것 중에서 고른다(제외한 것밖에 없으면 그중에서).
+    그중 최신화가 있는 쪽, 즉 마지막 회차 번호가 가장 큰 것을 고르고, 번호가 같으면 파일이 더 나중에 들어온 쪽이다.
     """
     matches = [
         candidate
         for candidate in catalog.get_series_map().values()
         if candidate["title"] == series and (platform is None or candidate["platform"] == platform)
     ]
-    return next((c for c in matches if not c.get("excluded")), matches[0] if matches else None)
+    visible = [c for c in matches if not c.get("excluded")]
+
+    def latest_episode(candidate: dict) -> tuple[int, float]:
+        chapters = candidate["chapters"]
+        return (chapters[-1]["sort_key"] if chapters else -1, candidate["latest_mtime"])
+
+    return max(visible or matches, key=latest_episode, default=None)
 
 
 @router.get("/api/lookup/latest", dependencies=[Depends(access_control.require_admin)])

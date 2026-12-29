@@ -69,3 +69,48 @@ def test_lookup_still_finds_series_when_only_excluded_one_exists(client, library
     """WHEN read-state를 호출하면 THEN 기존처럼 그 시리즈를 돌려준다(404가 아니다)"""
     r = client.get("/api/lookup/read-state", params={"series": TITLE})
     assert r.json() == {"series_id": hidden_id, "read_numbers": []}
+
+
+def _series_with(library, platform, numbers):
+    for n in numbers:
+        make_chapter_zip(str(library / platform / TITLE / f"{n:03d}.zip"))
+
+
+@pytest.mark.parametrize("latest_platform", ["archive", "naver"])
+def test_lookup_picks_series_with_latest_episode_among_visible_ones(client, library, latest_platform):
+    """GIVEN 제외하지 않은 동명 시리즈가 둘이고, 최신화가 있는 쪽이 카탈로그에 나중에 있을 때"""
+    from app import scan
+
+    other = "naver" if latest_platform == "archive" else "archive"
+    _series_with(library, other, (1, 2))
+    _series_with(library, latest_platform, (1, 2, 3))
+    client.post("/api/rescan")
+    _put_first_in_catalog(scan.make_id(other, TITLE))
+
+    """WHEN read-state와 latest를 호출하면"""
+    read_state = client.get("/api/lookup/read-state", params={"series": TITLE}).json()
+    latest = client.get("/api/lookup/latest", params={"series": TITLE}).json()
+
+    """THEN 화수가 가장 뒤까지 있는 시리즈를 돌려준다"""
+    expected = scan.make_id(latest_platform, TITLE)
+    assert read_state["series_id"] == expected
+    assert latest["series_id"] == expected
+
+
+def test_lookup_breaks_same_latest_number_by_newer_file(client, library):
+    """GIVEN 두 시리즈의 마지막 화수가 같고 한쪽 파일이 더 나중에 들어왔을 때"""
+    import os
+
+    from app import scan
+
+    _series_with(library, "archive", (1, 2))
+    _series_with(library, "naver", (1, 2))
+    for platform, mtime in (("archive", 1_000_000), ("naver", 2_000_000)):
+        for n in (1, 2):
+            os.utime(library / platform / TITLE / f"{n:03d}.zip", (mtime, mtime))
+    client.post("/api/rescan")
+    _put_first_in_catalog(scan.make_id("archive", TITLE))
+
+    """WHEN latest를 호출하면 THEN 더 나중에 들어온 파일이 있는 쪽을 돌려준다"""
+    r = client.get("/api/lookup/latest", params={"series": TITLE})
+    assert r.json()["series_id"] == scan.make_id("naver", TITLE)
