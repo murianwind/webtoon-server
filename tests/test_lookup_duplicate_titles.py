@@ -21,11 +21,14 @@ def _put_first_in_catalog(series_id):
 
 
 def _setup(client, library, hidden, visible):
-    """hidden 폴더(제외 설정)와 visible 폴더(선택)에 1·2화를 만들고, 보이는 쪽을 1·2화 모두 읽음 처리한다."""
+    """hidden 폴더(제외 설정)에 1~3화, visible 폴더(선택)에 1·2화를 만들고, 보이는 쪽을 모두 읽음 처리한다.
+
+    숨긴 쪽의 화수를 더 많게 두는 이유: 최신화 기준으로는 숨긴 쪽이 이기므로, 제외 필터가 빠지면 테스트가 실패한다.
+    """
     from app import db, scan
 
-    for folder in filter(None, (hidden, visible)):
-        for n in (1, 2):
+    for folder, numbers in ((hidden, (1, 2, 3)), (visible, (1, 2))):
+        for n in numbers if folder else ():
             make_chapter_zip(str(library.joinpath(*folder) / f"{n:03d}.zip"))
     client.post("/api/rescan")
 
