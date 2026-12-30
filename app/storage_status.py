@@ -14,10 +14,9 @@ from . import network_mounts, scan, storage_probe
 
 log = logging.getLogger("webtoon-server")
 
-OK_INTERVAL_SECONDS = 60
-DOWN_INTERVAL_SECONDS = 30
-CHECK_TIMEOUT_SECONDS = 60
-MAX_PENDING_CHECKS = 3  # 강제 종료해도 끝나지 않는 확인이 쌓이는 상한(드라이브당)
+CHECK_INTERVAL_SECONDS = 300
+CHECK_TIMEOUT_SECONDS = 30
+SLOW_AFTER_TIMEOUTS = 3  # 연속 이 횟수만큼 시간 초과면 느림
 
 _monitors: dict[str, "DriveMonitor"] = {}
 
@@ -30,96 +29,88 @@ async def _spawn_probe(path: str):
 
 
 class DriveMonitor:
-    """드라이브 하나의 상태: unknown(확인 전) / ok / empty(회차 파일 없음) / error(못 읽음)."""
+    """드라이브 하나의 상태: unknown(확인 전) / ok / slow(계속 시간 초과) / empty(회차 파일 없음) / error(못 읽음).
 
-    def __init__(self, platform: str, path: str, *, spawn=_spawn_probe, ok_interval=OK_INTERVAL_SECONDS,
-                 down_interval=DOWN_INTERVAL_SECONDS, timeout=CHECK_TIMEOUT_SECONDS):
+    앞 확인의 프로세스가 끝나기 전에는 새로 확인하지 않는다 - 멈춘 드라이브에 읽기를 쌓지 않기 위해서다.
+    """
+
+    def __init__(self, platform: str, path: str, *, spawn=_spawn_probe, interval=CHECK_INTERVAL_SECONDS,
+                 timeout=CHECK_TIMEOUT_SECONDS):
         self.platform = platform
         self.path = path
         self.status = "unknown"
         self.since: datetime | None = None
         self._spawn = spawn
-        self._ok_interval = ok_interval
-        self._down_interval = down_interval
+        self._interval = interval
         self._timeout = timeout
-        self._pending: set[asyncio.Task] = set()  # 아직 끝나지 않은 확인 프로세스
-        self._checks: set[asyncio.Task] = set()
-        self._started = 0
-        self._applied = 0
-        self._changed = asyncio.Event()
-
-    @property
-    def pending_count(self) -> int:
-        return len(self._pending)
+        self._timeouts = 0  # 연속 시간 초과 횟수
+        self._process = None
+        self._reading: asyncio.Task | None = None
 
     async def run(self) -> None:
-        """앞 확인이 안 끝나도 정해진 간격으로 새로 확인한다 - 그래야 드라이브가 돌아온 것을 바로 안다."""
         try:
             while True:
-                if len(self._pending) < MAX_PENDING_CHECKS:
-                    self._started += 1
-                    check = asyncio.create_task(self._check(self._started))
-                    self._checks.add(check)
-                    check.add_done_callback(self._checks.discard)
-                await self._wait_next()
+                await self._check()
+                await asyncio.sleep(self._interval)
         finally:
-            for check in self._checks:
-                check.cancel()
-            await asyncio.gather(*self._checks, return_exceptions=True)
+            if self._reading and not self._reading.done():
+                self._kill()
+                self._reading.cancel()
+                await asyncio.gather(self._reading, return_exceptions=True)
 
-    async def _wait_next(self) -> None:
-        """다음 확인까지 기다린다. 상태가 바뀌면 바뀐 상태의 간격으로 다시 센다."""
-        while True:
-            self._changed.clear()
-            interval = self._ok_interval if self.status in ("unknown", "ok") else self._down_interval
-            try:
-                await asyncio.wait_for(self._changed.wait(), interval)
-            except TimeoutError:
-                return
+    async def _check(self) -> None:
+        if self._reading and not self._reading.done():
+            self._record("timeout")  # 강제 종료가 통하지 않은 읽기가 아직 남아 있다
+            return
+        result = await self._read_once()
+        if result in ("empty", "error") and self._reading.done():
+            result = await self._read_once()  # 한 번의 실패로는 끊김으로 보지 않는다
+        if result:
+            self._record(result)
 
-    async def _check(self, number: int) -> None:
+    async def _read_once(self) -> str | None:
+        """ok / empty / error / timeout. 확인 프로세스를 시작하지 못하면 None."""
         try:
-            process = await self._spawn(self.path)
+            self._process = await self._spawn(self.path)
         except OSError:
             log.exception(f"'{self.platform}' 연결 확인 프로세스를 시작하지 못했습니다")
-            return
-        result = asyncio.create_task(process.communicate())
-        self._pending.add(result)
-        result.add_done_callback(self._pending.discard)
-        try:
-            done, _ = await asyncio.wait({result}, timeout=self._timeout)
-        except asyncio.CancelledError:
-            self._kill(process)
-            result.cancel()
-            raise
-        if done:
-            output = result.result()[0].decode(errors="replace").strip()
-            self._apply(number, output if output in ("ok", "empty") else "error")
-        else:
-            self._kill(process)
-            self._apply(number, "error")
+            return None
+        self._reading = asyncio.create_task(self._process.communicate())
+        done, _ = await asyncio.wait({self._reading}, timeout=self._timeout)
+        if not done:
+            self._kill()
+            await asyncio.wait({self._reading}, timeout=self._timeout)  # 정상이라면 바로 끝난다
+            return "timeout"
+        output = self._reading.result()[0].decode(errors="replace").strip()
+        return output if output in ("ok", "empty") else "error"
 
-    @staticmethod
-    def _kill(process) -> None:
+    def _kill(self) -> None:
         try:
-            process.kill()
+            self._process.kill()
         except ProcessLookupError:
             pass  # 그 사이에 끝났다
 
-    def _apply(self, number: int, status: str) -> None:
-        if number < self._applied:
-            return  # 늦게 끝난 옛 확인이 새 결과를 덮지 않게
-        self._applied = number
+    def _record(self, result: str) -> None:
+        if result != "timeout":
+            self._timeouts = 0
+            self._apply(result)
+            return
+        self._timeouts += 1
+        if self._timeouts >= SLOW_AFTER_TIMEOUTS and self.status not in ("error", "empty"):
+            self._apply("slow")
+
+    def _apply(self, status: str) -> None:
         if status == self.status:
             return
         if status == "ok":
             if self.status != "unknown":
                 log.info(f"'{self.platform}' 네트워크 드라이브가 다시 읽힙니다")
+        elif status == "slow":
+            log.warning(f"'{self.platform}' 네트워크 드라이브 읽기가 {SLOW_AFTER_TIMEOUTS}회 연속 {self._timeout}초를 넘었습니다")
         else:
             log.warning(f"'{self.platform}' 네트워크 드라이브를 읽지 못합니다 ({status})")
         self.status = status
         self.since = datetime.now()
-        self._changed.set()
 
 
 def watched_platforms() -> list[str]:

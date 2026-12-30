@@ -80,7 +80,59 @@ def test_probe_reports_error_for_unreadable_folder_and_file(tmp_path, monkeypatc
     def io_error(*_args):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr(storage_probe.os, "pread", io_error)
+    monkeypatch.setattr(storage_probe.os, "read", io_error)
+    assert storage_probe.probe(str(tmp_path)) == "error"
+
+
+def _record_reads(monkeypatch) -> list[tuple[str, int]]:
+    """확인이 연 파일 이름과 읽으려 한 크기."""
+    reads, names = [], {}
+    real_open, real_read = os.open, os.read
+
+    def spy_open(path, flags, *args):
+        fd = real_open(path, flags, *args)
+        names[fd] = os.path.basename(path)
+        return fd
+
+    def spy_read(fd, size):
+        reads.append((names.get(fd), size))
+        return real_read(fd, size)
+
+    monkeypatch.setattr(storage_probe.os, "open", spy_open)
+    monkeypatch.setattr(storage_probe.os, "read", spy_read)
+    return reads
+
+
+def test_probe_reads_the_head_of_a_small_file_instead_of_a_chapter(tmp_path, monkeypatch):
+    make_chapter_zip(str(tmp_path / "시리즈" / "001.zip"))
+    (tmp_path / "시리즈" / "cover.jpg").write_bytes(b"x" * 1000)
+    (tmp_path / "시리즈" / "큰그림.jpg").write_bytes(b"x" * storage_probe.SMALL_FILE_BYTES)
+    reads = _record_reads(monkeypatch)
+    assert {storage_probe.probe(str(tmp_path)) for _ in range(10)} == {"ok"}
+    assert set(reads) == {("cover.jpg", 64 * 1024)}
+
+
+def test_probe_prefers_a_series_that_has_a_small_file(tmp_path, monkeypatch):
+    for i in range(3):
+        make_chapter_zip(str(tmp_path / f"표지없음{i}" / "001.zip"))
+    make_chapter_zip(str(tmp_path / "표지있음" / "001.zip"))
+    (tmp_path / "표지있음" / "info.xml").write_text("x")
+    reads = _record_reads(monkeypatch)
+    for _ in range(20):
+        storage_probe.probe(str(tmp_path))
+    assert {name for name, _ in reads} == {"info.xml"}
+
+
+def test_probe_reads_a_chapter_head_when_there_is_no_small_file(tmp_path, monkeypatch):
+    make_chapter_zip(str(tmp_path / "시리즈" / "001.zip"))
+    reads = _record_reads(monkeypatch)
+    assert storage_probe.probe(str(tmp_path)) == "ok"
+    assert reads == [("001.zip", 64 * 1024)]
+
+
+def test_probe_reports_error_when_a_file_with_content_reads_as_nothing(tmp_path, monkeypatch):
+    make_chapter_zip(str(tmp_path / "시리즈" / "001.zip"))
+    monkeypatch.setattr(storage_probe.os, "read", lambda *_args: b"")
     assert storage_probe.probe(str(tmp_path)) == "error"
 
 
@@ -104,11 +156,47 @@ async def _wait_for(condition, seconds=5.0):
 
 
 def _fast_monitor(path, **kwargs):
-    return storage_status.DriveMonitor("원드라이브", str(path), ok_interval=0.1, down_interval=0.1, timeout=1.0, **kwargs)
+    return storage_status.DriveMonitor("원드라이브", str(path), interval=0.05, timeout=1.0, **kwargs)
 
 
-def test_hung_read_turns_red_and_recovers_without_restart(tmp_path):
-    """읽기가 멈추면(FIFO는 열기에서 멈춘다) 끊김, 다시 읽히면 초록. 멈춘 확인은 3개를 넘지 않는다."""
+class _FakeProcess:
+    """정해진 결과를 바로 돌려주거나(None이면) 읽기가 돌아오지 않는 확인 프로세스. kill()이 통하지 않는다."""
+
+    def __init__(self, output: str | None):
+        self.output = output
+        self.returned = asyncio.Event()
+
+    def kill(self):
+        pass
+
+    async def communicate(self):
+        if self.output is None:
+            await self.returned.wait()
+        return (self.output or "ok").encode(), b""
+
+
+def _scripted_monitor(tmp_path, outputs: list, started: list, **kwargs):
+    async def spawn(_path):
+        started.append(_FakeProcess(outputs[min(len(started), len(outputs) - 1)]))
+        return started[-1]
+
+    options = {"interval": 0.02, "timeout": 0.05, **kwargs}
+    return storage_status.DriveMonitor("원드라이브", str(tmp_path), spawn=spawn, **options)
+
+
+async def _run_while(monitor, body, started=()):
+    task = asyncio.create_task(monitor.run())
+    try:
+        await body()
+    finally:
+        for process in started:
+            process.returned.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_hung_read_turns_slow_and_recovers_without_restart(tmp_path):
+    """읽기가 멈추면(FIFO는 열기에서 멈춘다) 연속 3번째에 느림, 다시 읽히면 초록."""
     series = tmp_path / "시리즈"
     series.mkdir()
     os.mkfifo(series / "001.zip")
@@ -116,60 +204,110 @@ def test_hung_read_turns_red_and_recovers_without_restart(tmp_path):
     async def scenario():
         monitor = _fast_monitor(tmp_path)
         assert monitor.status == "unknown"
-        task = asyncio.create_task(monitor.run())
-        try:
-            await _wait_for(lambda: monitor.status == "error")
+
+        async def body():
+            await _wait_for(lambda: monitor.status == "slow", seconds=8)
             assert monitor.since is not None
-            assert monitor.pending_count <= storage_status.MAX_PENDING_CHECKS
             (series / "001.zip").unlink()
             make_chapter_zip(str(series / "001.zip"))
             await _wait_for(lambda: monitor.status == "ok")
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+
+        await _run_while(monitor, body)
 
     asyncio.run(scenario())
 
 
-class _UnkillableProcess:
-    """SIGKILL을 보내도 읽기가 돌아올 때까지 끝나지 않는 확인 프로세스."""
-
-    def __init__(self):
-        self.returned = asyncio.Event()
-
-    def kill(self):
-        pass
-
-    async def communicate(self):
-        await self.returned.wait()
-        return b"ok\n", b""
-
-
-def test_unkillable_checks_stop_at_the_limit_until_one_returns(tmp_path):
+@pytest.mark.parametrize(
+    "outputs,expected",
+    [
+        (["error", "ok"], "ok"),  # 다른 파일은 읽히면 끊김이 아니다
+        (["empty", "ok"], "ok"),
+        (["error", "error"], "error"),
+        (["empty", "empty"], "empty"),
+    ],
+)
+def test_bad_result_is_confirmed_with_one_more_read(tmp_path, outputs, expected):
     async def scenario():
         started = []
+        monitor = _scripted_monitor(tmp_path, outputs, started, interval=60)
 
-        async def spawn(_path):
-            started.append(_UnkillableProcess())
-            return started[-1]
+        async def body():
+            await _wait_for(lambda: monitor.status == expected)
+            await asyncio.sleep(0.1)
+            assert len(started) == 2
 
-        monitor = storage_status.DriveMonitor(
-            "원드라이브", str(tmp_path), spawn=spawn, ok_interval=0.02, down_interval=0.02, timeout=0.05
-        )
-        task = asyncio.create_task(monitor.run())
-        try:
-            await _wait_for(lambda: len(started) == storage_status.MAX_PENDING_CHECKS and monitor.status == "error")
-            await asyncio.sleep(0.2)
-            assert len(started) == storage_status.MAX_PENDING_CHECKS
-            started[0].returned.set()
-            await _wait_for(lambda: len(started) > storage_status.MAX_PENDING_CHECKS)
-        finally:
-            for process in started:
-                process.returned.set()
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await _run_while(monitor, body, started)
 
     asyncio.run(scenario())
+
+
+def test_slow_only_after_three_timeouts_in_a_row(tmp_path):
+    """시간 초과 2번 뒤 정상이면 횟수를 다시 센다. 그 전까지는 앞 상태를 그대로 둔다."""
+
+    async def scenario():
+        seen = []
+        started = []
+
+        class Timed(_FakeProcess):
+            def kill(self):
+                self.returned.set()  # 정상적으로 강제 종료되는 확인
+
+        script = ["ok", None, None, "ok", None, None, None]
+
+        async def spawn(_path):
+            seen.append(monitor.status)
+            started.append(Timed(script[min(len(started), len(script) - 1)]))
+            return started[-1]
+
+        monitor = storage_status.DriveMonitor("원드라이브", str(tmp_path), spawn=spawn, interval=0.02, timeout=0.05)
+
+        async def body():
+            await _wait_for(lambda: monitor.status == "slow")
+            assert len(started) == 7
+            assert seen == ["unknown"] + ["ok"] * 6
+
+        await _run_while(monitor, body, started)
+
+    asyncio.run(scenario())
+
+
+def test_timeouts_do_not_downgrade_a_disconnected_drive(tmp_path):
+    async def scenario():
+        started = []
+        monitor = _scripted_monitor(tmp_path, ["error", "error", None], started)
+
+        async def body():
+            await _wait_for(lambda: monitor.status == "error")
+            await asyncio.sleep(0.4)
+            assert monitor.status == "error"
+
+        await _run_while(monitor, body, started)
+
+    asyncio.run(scenario())
+
+
+def test_no_new_read_while_one_has_not_returned(tmp_path):
+    """강제 종료되지 않는 읽기가 남아 있으면 새 확인을 만들지 않고, 지난 간격을 시간 초과로 센다. 돌아오면 다시 확인한다."""
+
+    async def scenario():
+        started = []
+        monitor = _scripted_monitor(tmp_path, [None, "ok"], started)
+
+        async def body():
+            await _wait_for(lambda: monitor.status == "slow")
+            assert len(started) == 1
+            started[0].returned.set()
+            await _wait_for(lambda: monitor.status == "ok")
+
+        await _run_while(monitor, body, started)
+
+    asyncio.run(scenario())
+
+
+def test_drive_is_checked_every_five_minutes():
+    assert storage_status.CHECK_INTERVAL_SECONDS == 300
+    assert storage_status.CHECK_TIMEOUT_SECONDS == 30
+    assert storage_status.SLOW_AFTER_TIMEOUTS == 3
 
 
 def test_one_hung_drive_does_not_delay_another(tmp_path):
@@ -183,7 +321,7 @@ def test_one_hung_drive_does_not_delay_another(tmp_path):
         tasks = [asyncio.create_task(m.run()) for m in monitors]
         try:
             await _wait_for(lambda: monitors[1].status == "ok", seconds=0.9)
-            await _wait_for(lambda: monitors[0].status == "error")
+            await _wait_for(lambda: monitors[0].status == "slow", seconds=8)
             assert monitors[1].status == "ok"
         finally:
             for task in tasks:

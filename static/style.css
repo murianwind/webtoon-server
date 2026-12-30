@@ -290,6 +290,7 @@ a {
   background: var(--text-dim); /* 확인 중 */
 }
 .drive-dot.ok { background: var(--accent); }
+.drive-dot.slow { background: #f0b429; }
 .drive-dot.error,
 .drive-dot.empty { background: #ff5c5c; }
 
@@ -304,6 +305,7 @@ a {
   font-size: 13px;
   line-height: 1.5;
 }
+.storage-banner.slow { border-color: #f0b429; background: #362c16; color: #ffe8b0; }
 .storage-banner p { margin: 0; }
 .storage-banner p + p { margin-top: 8px; }
 @media (max-width: 1100px) {
