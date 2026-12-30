@@ -13,7 +13,7 @@
 | `app/storage_probe.py` | 별도 프로세스로 실행. 전체를 나열하지 않고 무작위 순서로 하위 폴더를 내려가다 막히면 되돌아가며, 처음 만난 zip/cbz의 무작위 위치 4KB를 읽고 `ok`/`empty`/`error`를 알린다. 읽기 전용 |
 | `app/storage_status.py` | 드라이브마다 독립 작업으로 확인을 시작하고, 시간 초과면 프로세스를 강제 종료한다. 상태와 바뀐 시각을 메모리에 두고, 바뀔 때만 로그를 남긴다 |
 | `GET /api/storage-status` | 관리자 전용. `[{platform, status, since}]`. 원격 경로는 내보내지 않는다 |
-| `static/index.html`, `style.css` | 30초마다(화면이 보일 때) 상태를 받아 칩 점, `aria-label`, 안내 띠를 그린다. 네트워크 드라이브 칩은 태그가 하나여도 그린다 |
+| `static/index.html`, `style.css` | 15초마다(화면이 보일 때) 상태를 받아 칩 점, `aria-label`, 안내 띠를 그린다. 네트워크 드라이브 칩은 태그가 하나여도 그린다 |
 
 ## 상태와 시간
 
