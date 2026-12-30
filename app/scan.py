@@ -269,7 +269,7 @@ def list_platforms_with_status() -> tuple[list[str], bool]:
     있으면 False - 그때는 "목록에 없는 플랫폼"이 정말 지워진 것인지 알 수 없다.
 
     스캔할 플랫폼 폴더 목록을, 로컬이 먼저 오고 네트워크 드라이브가 나중에 오도록 정렬해서
-    반환한다. 네트워크 드라이브는 slow_platforms()(자동 인식 + SLOW_PLATFORMS)가 정한다. 네트워크 드라이브는
+    반환한다. 네트워크 드라이브는 slow_platforms()(자동 인식 + SLOW_PLATFORMS)가 정하며,
     항상 뒤로 미뤄지고, 나머지는 기존처럼 이름순이다.
     """
     problems: dict[tuple[str, str], str] = {}

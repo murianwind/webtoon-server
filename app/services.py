@@ -37,7 +37,7 @@ BACKUP_VERSION = 3  # v2부터 read_chapters, v3부터 공유 프로필 전체(�
 
 SERIES_SCAN_TIMEOUT_SECONDS = int(os.environ.get("SERIES_SCAN_TIMEOUT_SECONDS", "30"))
 
-# SLOW_PLATFORMS(rclone 등 원격 마운트)는 콜드 리드 하나가 30초를 넘기는 일이 흔해서,
+# 네트워크 드라이브(자동 인식 + SLOW_PLATFORMS)는 콜드 리드 하나가 30초를 넘기는 일이 흔해서,
 # 로컬과 같은 타임아웃을 쓰면 "정말 멈춘 것"과 "그냥 좀 느린 것"을 구분 못 하고 항목
 # 하나 느리다는 이유로 그 플랫폼의 남은 스캔을 전부 포기해버리는 일이 잦아진다.
 # 원격 마운트에는 훨씬 넉넉한 시간을 따로 준다(필요하면 환경변수로 조정 가능).
@@ -47,7 +47,7 @@ SLOW_PLATFORM_SCAN_TIMEOUT_SECONDS = int(os.environ.get("SLOW_PLATFORM_SCAN_TIME
 def scan_timeout_for(platform: str) -> int:
     return SLOW_PLATFORM_SCAN_TIMEOUT_SECONDS if scan.is_slow_platform(platform) else SERIES_SCAN_TIMEOUT_SECONDS
 
-# SLOW_PLATFORMS(네트워크 드라이브)로 지정된 플랫폼의 파일 I/O는 이 전용 스레드풀로만
+# 네트워크 드라이브(자동 인식 + SLOW_PLATFORMS)의 파일 I/O는 이 전용 스레드풀로만
 # 보낸다. asyncio.to_thread()가 쓰는 기본 스레드풀은 앱 전체가 공유하는 자원이라, 응답
 # 없는 네트워크 호출 하나가 스레드를 계속 붙잡고 있으면(타임아웃으로 "기다리는 걸
 # 포기"해도 그 스레드 자체는 여전히 멈춰있을 수 있음) 그 풀을 나눠 쓰는 로컬 파일
@@ -61,7 +61,7 @@ _network_executor = concurrent.futures.ThreadPoolExecutor(
 
 async def run_platform_io(platform: str, func, *args):
     """
-    platform이 SLOW_PLATFORMS(네트워크 드라이브)면 격리된 전용 스레드풀로, 아니면
+    platform이 네트워크 드라이브(자동 인식 + SLOW_PLATFORMS)면 격리된 전용 스레드풀로, 아니면
     평소처럼 asyncio.to_thread()(기본 스레드풀)로 보낸다.
     """
     if scan.is_slow_platform(platform):
@@ -192,7 +192,7 @@ def _advance_generator(gen):
     return next(gen, None)
 
 
-# ── 스캔 범위(scope): "fast"=로컬 플랫폼, "slow"=SLOW_PLATFORMS(네트워크 드라이브), "all"=둘 다 ──
+# ── 스캔 범위(scope): "fast"=로컬 플랫폼, "slow"=네트워크 드라이브(자동 인식 + SLOW_PLATFORMS), "all"=둘 다 ──
 # 다운로드는 로컬 폴더에 떨어지고 아카이빙만 네트워크 드라이브로 옮기므로, 외부 연동(webtoon-manager)이 "로컬만 훑어라"고 시킬 수 있어야
 # 30분짜리 네트워크 스캔이 도는 동안에도 다운로드 리포트가 기다리는 로컬 스캔은 몇 분 안에 끝난다. 두 범위는 서로 다른 레인(lane)으로 동시에 돈다.
 SCAN_LANES = ("fast", "slow")
@@ -205,7 +205,7 @@ def lanes_for(scope: str) -> tuple[str, ...]:
 
 
 def platforms_in_scope(scope: str) -> list[str]:
-    """이 범위가 훑는 플랫폼 폴더들(스캔 순서: 로컬 먼저). fast는 SLOW_PLATFORMS가 아닌 것, slow는 SLOW_PLATFORMS인 것."""
+    """이 범위가 훑는 플랫폼 폴더들(스캔 순서: 로컬 먼저). fast는 로컬 폴더, slow는 네트워크 드라이브."""
     return _filter_platforms(scan.list_platforms_in_scan_order(), scope)
 
 
