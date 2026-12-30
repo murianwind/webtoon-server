@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import catalog, covers, db, scan
+from . import catalog, chapter_gaps, covers, db, scan
 from .scan import list_zip_image_names
 
 log = logging.getLogger("webtoon-server")
@@ -194,6 +194,8 @@ async def precompute_overlaps() -> None:
         for series in catalog.get_series_map().values():
             chapters = series["chapters"]
             for i in range(1, len(chapters)):
+                if not chapter_gaps.continues_after(chapters, i - 1):
+                    continue  # 회차 번호가 건너뛴 곳은 이어 읽지 않으니 겹침도 비교하지 않는다
                 prev_chapter, next_chapter = chapters[i - 1], chapters[i]
                 if (prev_chapter["id"], next_chapter["id"]) in _timed_out_pairs:
                     continue
