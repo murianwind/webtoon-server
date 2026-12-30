@@ -3,4 +3,4 @@ uvicorn[standard]==0.58.0
 Pillow==13.0.0
 opencv-python-headless==5.1.0.95
 numpy==2.5.5
-croniter==8.0.0
+croniter==8.0.1
