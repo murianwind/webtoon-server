@@ -10,7 +10,7 @@ import os
 import sys
 from datetime import datetime
 
-from . import scan, storage_probe
+from . import network_mounts, scan, storage_probe
 
 log = logging.getLogger("webtoon-server")
 
@@ -122,10 +122,20 @@ class DriveMonitor:
         self._changed.set()
 
 
+def watched_platforms() -> list[str]:
+    """자동 인식한 드라이브 + SLOW_PLATFORMS에 적은 이름 중 라이브러리에 실제로 있는 것."""
+    try:
+        existing = set(os.listdir(scan.LIBRARY_ROOT))  # 목록만 읽어 멈춘 마운트를 건드리지 않는다
+    except OSError:
+        existing = set()
+    detected = network_mounts.platforms(scan.LIBRARY_ROOT)
+    return sorted(detected | (scan.slow_platforms() & existing))
+
+
 async def monitor() -> None:
     """서버가 떠 있는 동안 네트워크 드라이브(자동 인식 + SLOW_PLATFORMS)를 모두 지켜본다."""
     _monitors.clear()
-    for platform in sorted(scan.slow_platforms()):
+    for platform in watched_platforms():
         _monitors[platform] = DriveMonitor(platform, os.path.join(scan.LIBRARY_ROOT, platform))
     if _monitors:
         log.info(f"네트워크 드라이브 연결 상태 확인: {', '.join(_monitors)}")

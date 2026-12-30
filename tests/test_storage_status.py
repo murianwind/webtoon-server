@@ -221,3 +221,10 @@ def test_api_is_hidden_from_shared_profiles(library):
         for dependency in storage.router.dependencies:
             dependency.dependency(request)
     assert error.value.status_code == 404
+
+
+def test_misspelled_slow_platform_is_not_watched_as_a_disconnected_drive(mounts, monkeypatch):
+    """SLOW_PLATFORMS의 오타·뺀 태그는 감시하지 않는다(재시작해도 안 사라지는 빨간 점이 되지 않게). 자동 인식은 그대로."""
+    (mounts / "카카오").mkdir()
+    monkeypatch.setenv("SLOW_PLATFORMS", "카카오,원드라이브오타")
+    assert storage_status.watched_platforms() == ["구글 드라이브", "원드라이브", "카카오"]
