@@ -50,6 +50,7 @@
   <button class="filter-tab" id="profileTabBrowse">둘러보기</button>
 </div>
 <div id="filterTabs" class="filter-tabs"></div>
+<div id="storageBanner" class="storage-banner" role="status" hidden></div>
 
 <aside id="settingsPanel" class="sidebar">
   <div class="sidebar-header">
@@ -475,7 +476,9 @@ function renderFilterTabs() {
   const platformSet = new Set();
   for (const s of allSeries) platformSet.add(s.platform);
   for (const p of knownPlatforms) platformSet.add(p);
-  if (platformSet.size > 1) {
+  for (const p of driveStatus.keys()) platformSet.add(p);
+  // 네트워크 드라이브는 태그가 하나뿐이어도 상태를 보여야 해서 칩을 그린다
+  if (platformSet.size > 1 || driveStatus.size > 0) {
     const divider = document.createElement("span");
     divider.className = "filter-tab-divider";
     container.appendChild(divider);
@@ -484,6 +487,7 @@ function renderFilterTabs() {
       const btn = document.createElement("button");
       btn.className = "filter-tab platform-filter-tab" + (filters.platforms.has(platform) ? " active" : "");
       btn.textContent = platform;
+      markDriveState(btn, platform);
       btn.addEventListener("click", () => {
         if (filters.platforms.has(platform)) filters.platforms.delete(platform);
         else filters.platforms.add(platform);
@@ -497,6 +501,60 @@ function renderFilterTabs() {
     }
   }
   updateStickyOffsets(); // 플랫폼 탭 개수가 바뀌면 필터탭 높이도 바뀔 수 있어 매번 재계산
+}
+
+// ---------- 네트워크 드라이브 연결 상태 (관리자 화면 전용) ----------
+
+const DRIVE_POLL_MS = 15000;
+const DRIVE_STATE_LABELS = { unknown: "확인 중", ok: "연결됨", error: "연결 끊김", empty: "연결 끊김" };
+const DRIVE_PROBLEMS = {
+  error: "이 태그의 웹툰은 지금 열리지 않을 수 있어요.<br>Docker Desktop을 다시 시작해 주세요.",
+  empty: "폴더가 비어 있습니다. 볼륨을 다시 만들어 주세요(README의 클라우드 드라이브 연결).",
+};
+let driveStatus = new Map(); // 플랫폼 이름 -> {status, since}
+let driveStatusKey = "[]";
+
+function markDriveState(btn, platform) {
+  const drive = driveStatus.get(platform);
+  if (!drive) return;
+  const dot = document.createElement("span");
+  dot.className = `drive-dot ${drive.status}`;
+  dot.setAttribute("aria-hidden", "true");
+  btn.prepend(dot);
+  btn.setAttribute("aria-label", `${platform}, ${DRIVE_STATE_LABELS[drive.status]}`);
+}
+
+function renderStorageBanner() {
+  const banner = document.getElementById("storageBanner");
+  const lines = [...driveStatus]
+    .filter(([, drive]) => drive.status in DRIVE_PROBLEMS)
+    .map(([platform, drive]) =>
+      `<p><strong>${esc(platform)} 연결 끊김</strong> · ${esc(drive.since)}부터 · ${DRIVE_PROBLEMS[drive.status]}</p>`);
+  banner.innerHTML = lines.join("");
+  banner.hidden = lines.length === 0;
+}
+
+async function fetchStorageStatus() {
+  if (IS_PROFILE_VIEW || document.hidden) return;
+  try {
+    const res = await fetch("/api/storage-status");
+    if (!res.ok) return;
+    const { drives } = await res.json();
+    const key = JSON.stringify(drives);
+    if (key === driveStatusKey) return;
+    driveStatusKey = key;
+    driveStatus = new Map(drives.map((d) => [d.platform, d]));
+    renderFilterTabs();
+    renderStorageBanner();
+  } catch (e) {
+    // 서버에 잠깐 닿지 않으면 마지막 상태를 그대로 둔다
+  }
+}
+
+function watchStorageStatus() {
+  fetchStorageStatus();
+  setInterval(fetchStorageStatus, DRIVE_POLL_MS);
+  document.addEventListener("visibilitychange", fetchStorageStatus);
 }
 
 function listOf(s) {
@@ -1236,6 +1294,7 @@ async function initState() {
   continueListScrollRestore(); // 서버의 최신 목록(읽은 웹툰이 사라졌을 수 있다)으로 다시 그려졌으니 한 번 더 맞춘다
   pendingListScroll = null;
   maybeStartScanPolling();
+  watchStorageStatus();
 }
 
 // ---------- 공유 프로필: "내 웹툰" / "둘러보기" 탭 ----------

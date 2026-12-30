@@ -3,7 +3,7 @@
 왜 /api/rescan을 쓰지 않나: ① /api/rescan은 스캔이 끝날 때까지 응답을 안 준다 — 네트워크 드라이브는 15~30분 걸릴 수 있어서 연동이 요청을 그렇게 오래 붙잡을 수 없다.
 ② PROFILES_ENABLED(로그인)가 켜져 있으면 관리자 API는 쿠키 없는 외부 호출이 401이다. 그래서 환경변수 INTEGRATION_TOKEN으로 인증하는 별도 경로를 둔다:
   POST /api/integration/rescan     — 스캔을 시작하고 바로 돌아온다({"started": 새로 시작했는지, "running": true, "scope": 범위}). 같은 범위가 이미 스캔 중이면 새로 시작하지 않는다.
-      본문(선택) {"scope": "fast" | "slow" | "all"} — fast=로컬 플랫폼만, slow=SLOW_PLATFORMS(네트워크 드라이브)만, all=둘 다(기본, 본문이 없을 때). 두 범위는 서로 다른 작업으로 동시에 돈다.
+      본문(선택) {"scope": "fast" | "slow" | "all"} — fast=로컬 플랫폼만, slow=네트워크 드라이브(자동 인식 + SLOW_PLATFORMS)만, all=둘 다(기본, 본문이 없을 때). 두 범위는 서로 다른 작업으로 동시에 돈다.
   GET  /api/integration/scan-status?scope= — {"running": 그 범위가 진행 중인지(기본 all), "last_scan_at": 화면에 표시하는 마지막 스캔 시각, "last_scan_finished_at": 그 범위의 마지막 종료 시각(ISO),
       "scopes": {"fast": {"running", "last_scan_finished_at", "platforms"}, "slow": {...}}}
 요청 헤더 X-Integration-Token에 INTEGRATION_TOKEN과 같은 값(영문/숫자/기호)을 넣는다. 토큰을 정하지 않으면(기본) 이 기능은 없는 것처럼 404다.
