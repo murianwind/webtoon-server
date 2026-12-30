@@ -1,4 +1,4 @@
-fastapi==0.168.3
+fastapi==0.168.5
 uvicorn[standard]==0.58.0
 Pillow==13.0.0
 opencv-python-headless==5.1.0.95
