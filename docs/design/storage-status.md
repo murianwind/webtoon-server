@@ -9,8 +9,8 @@
 | 구성 요소 | 책임 |
 |---|---|
 | `app/network_mounts.py` | mountinfo에서 `LIBRARY_ROOT` 바로 아래 네트워크 마운트(`fuse.rclone`, `fuse.sshfs`, `cifs`, `smb3`, `nfs`, `nfs4`) 이름을 찾는다. 이름의 `\040` 같은 표기를 푼다. 한 번 찾은 이름은 실행 중 유지한다. 첫 사용 때 바로 읽으므로 서버 시작 직후 첫 스캔에도 적용된다 |
-| `scan.is_slow_platform` | 기존 `SLOW_PLATFORMS` 또는 자동 인식. 스레드풀 분리, 스캔 대기 시간, 스캔 범위가 모두 이 함수 하나를 따른다 |
-| `app/storage_probe.py` | 별도 프로세스로 실행. 폴더에서 zip/cbz 하나를 무작위로 골라 무작위 위치 4KB를 읽고 `ok`/`empty`/`error`를 알린다. 읽기 전용 |
+| `scan.is_slow_platform` | 기존 `SLOW_PLATFORMS` 또는 자동 인식. 스레드풀 분리, 스캔 대기 시간, 스캔 범위, 플랫폼 정렬(`list_platforms_with_status`가 환경변수를 직접 읽던 부분)이 모두 이 함수 하나를 따른다. "폴더를 찾지 못했습니다" 경고는 환경변수에 적은 이름만 대상이다 |
+| `app/storage_probe.py` | 별도 프로세스로 실행. 전체를 나열하지 않고 무작위 순서로 하위 폴더를 내려가다 막히면 되돌아가며, 처음 만난 zip/cbz의 무작위 위치 4KB를 읽고 `ok`/`empty`/`error`를 알린다. 읽기 전용 |
 | `app/storage_status.py` | 드라이브마다 독립 작업으로 확인을 시작하고, 시간 초과면 프로세스를 강제 종료한다. 상태와 바뀐 시각을 메모리에 두고, 바뀔 때만 로그를 남긴다 |
 | `GET /api/storage-status` | 관리자 전용. `[{platform, status, since}]`. 원격 경로는 내보내지 않는다 |
 | `static/index.html`, `style.css` | 30초마다(화면이 보일 때) 상태를 받아 칩 점, `aria-label`, 안내 띠를 그린다. 네트워크 드라이브 칩은 태그가 하나여도 그린다 |
@@ -22,10 +22,12 @@
 | `unknown` | 첫 확인 전 | 회색 점 |
 | `ok` | 읽기 성공 | 초록 점 |
 | `error` | 읽기 오류 또는 60초 시간 초과 | 빨간 점, "Docker Desktop을 다시 시작해 주세요." |
-| `empty` | zip/cbz가 하나도 없음 | 빨간 점, 볼륨 재생성 안내 |
+| `empty` | 끝까지 찾아도 zip/cbz가 없음 | 빨간 점, 볼륨 재생성 안내 |
 
 확인 주기: 정상 60초, 끊김 30초. 감지는 최대 60+60초(Q1 150초 이내), 복구는 30초 주기로 새 확인을 시작해
 90초 이내. 종료되지 않은 확인 프로세스는 드라이브당 3개까지.
+
+탐색 시간은 60초 제한(Q1, F3)에 포함된다. 시간 초과는 `error`이고 `empty`가 아니다.
 
 ## 결정과 버린 대안
 - 프로세스로 확인: 스레드는 멈춘 읽기를 취소할 수 없다. 대신 확인마다 파이썬 프로세스를 띄우는 비용이 있다.
@@ -43,6 +45,9 @@
   확인해 복구한다. 끝내 돌아오지 않으면 F11을 만족하지 못하며 서버 재시작이 필요하다.
 - 확인 때마다 클라우드에서 조금씩 내려받는다. 실제 사용량은 측정하지 못했다.
 
+## 함께 고칠 문서
+README의 `SLOW_PLATFORMS` 설명과 `fast`/`slow` 범위 설명, `docker-compose.yml`의 주석.
+
 ## 배포와 롤백
 이미지 업데이트만으로 적용된다. 설정·DB 변경이 없어 이전 이미지로 되돌리면 끝난다.
 
@@ -51,7 +56,7 @@
 | 인수 기준 | 구성 요소 / 테스트 방법 |
 |---|---|
 | F1~F4, F7, Q3 | `index.html` / e2e |
-| F5, F9, F11, Q1, Q2 | `storage_status` / FIFO로 멈춘 읽기 재현 |
+| F5, F9, F11, Q1, Q2 | `storage_status` / FIFO로 멈춘 읽기 재현, 종료되지 않는 프로세스는 가짜로 대체 |
 | F6, F10 | `network_mounts` / 가짜 mountinfo |
 | F8, C1 | `storage_probe` / 임시 폴더 |
 | F12 | `scan.is_slow_platform` |
