@@ -19,7 +19,7 @@ import zipfile
 from collections import OrderedDict
 from stat import S_ISDIR
 
-from . import catalog, db
+from . import catalog, db, network_mounts
 
 log = logging.getLogger("webtoon-server")
 
@@ -269,9 +269,7 @@ def list_platforms_with_status() -> tuple[list[str], bool]:
     있으면 False - 그때는 "목록에 없는 플랫폼"이 정말 지워진 것인지 알 수 없다.
 
     스캔할 플랫폼 폴더 목록을, 로컬이 먼저 오고 네트워크 드라이브가 나중에 오도록 정렬해서
-    반환한다. 어떤 폴더가 "느린(네트워크) 저장소"인지는 컨테이너 안에서 자동으로 알아낼
-    방법이 마땅치 않아서(마운트 방식이 여러 가지라 자동 판별이 애매함), 환경변수
-    SLOW_PLATFORMS(콤마로 구분한 플랫폼 폴더명)로 직접 지정하게 한다. 지정된 플랫폼은
+    반환한다. 네트워크 드라이브는 slow_platforms()(자동 인식 + SLOW_PLATFORMS)가 정하며,
     항상 뒤로 미뤄지고, 나머지는 기존처럼 이름순이다.
     """
     problems: dict[tuple[str, str], str] = {}
@@ -300,21 +298,28 @@ def list_platforms_with_status() -> tuple[list[str], bool]:
             continue
         if is_dir:
             platforms.append(name)
-    slow = {p.strip() for p in os.environ.get("SLOW_PLATFORMS", "").split(",") if p.strip()}
-    for name in sorted(slow - set(platforms) - unreadable):
+    for name in sorted(_configured_slow_platforms() - set(platforms) - unreadable):
         problems[(name, "SLOW_PLATFORMS")] = (
             f"SLOW_PLATFORMS에 지정한 '{name}' 폴더를 {LIBRARY_ROOT}에서 찾지 못했습니다. 이름과 마운트(볼륨 연결)를 확인하세요."
         )
     _report_platform_problems(problems)
+    slow = slow_platforms()
     fast_platforms = [p for p in platforms if p not in slow]
-    slow_platforms = [p for p in platforms if p in slow]
-    return fast_platforms + slow_platforms, not unreadable
+    network = [p for p in platforms if p in slow]
+    return fast_platforms + network, not unreadable
+
+
+def _configured_slow_platforms() -> set[str]:
+    return {p.strip() for p in os.environ.get("SLOW_PLATFORMS", "").split(",") if p.strip()}
+
+
+def slow_platforms() -> set[str]:
+    """네트워크 드라이브로 취급하는 플랫폼: 자동 인식한 것 + SLOW_PLATFORMS에 적은 것."""
+    return _configured_slow_platforms() | network_mounts.platforms(LIBRARY_ROOT)
 
 
 def is_slow_platform(platform: str) -> bool:
-    """SLOW_PLATFORMS 환경변수에 지정된 플랫폼인지(=네트워크 드라이브로 취급) 여부."""
-    slow = {p.strip() for p in os.environ.get("SLOW_PLATFORMS", "").split(",") if p.strip()}
-    return platform in slow
+    return platform in slow_platforms()
 
 
 def _scan_series_at_path(platform: str, series_ref: str, series_path: str) -> tuple[dict, dict] | None:

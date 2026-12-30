@@ -39,8 +39,8 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, pwa, services
-from .routers import backup, chapters, integration, library, series, series_lists, settings
+from . import db, pwa, services, storage_status
+from .routers import backup, chapters, integration, library, series, series_lists, settings, storage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("webtoon-server")
@@ -115,6 +115,7 @@ async def lifespan(app: FastAPI):
         # 그걸 여기서 기다리면 컨테이너 시작 자체가 그만큼 느려진다. create_task로 넘기면 서버는 바로 요청을 받기 시작하고,
         # 플랫폼별로 스캔이 끝나는 대로 목록에 자연스럽게 반영된다.
         background.append(asyncio.create_task(services.initial_scan()))
+        background.append(asyncio.create_task(storage_status.monitor()))
 
         if services.is_rescan_enabled():
             _log_rescan_mode()
@@ -311,6 +312,7 @@ app.include_router(series_lists.router)
 app.include_router(chapters.router)
 app.include_router(settings.router)
 app.include_router(backup.router)
+app.include_router(storage.router)
 
 if PROFILES_ENABLED:
     from .routers import auth as auth_router
