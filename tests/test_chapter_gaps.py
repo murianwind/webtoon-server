@@ -9,7 +9,10 @@
   4) 구간의 마지막 회차를 끝까지 읽으면 마지막 화처럼 읽음 처리되고, 이어보기는 다음 구간으로 넘어가지 않는다.
 """
 
-from app import chapter_gaps
+import asyncio
+import os
+
+from app import chapter_gaps, db, overlap
 from conftest import make_chapter_zip
 
 SERIES = "테스트웹툰"
@@ -264,3 +267,30 @@ def test_card_keeps_normal_badge_while_the_last_chapter_of_a_segment_is_unread(c
 
     """THEN 3화가 아직 남았으니 끊김 표시가 없다"""
     assert _card(client)["unread_only_detached"] is False
+
+
+def _record_overlap_calls(monkeypatch):
+    """겹침 비교를 실제로 돌리지 않고, 비교한 (이전 파일명, 다음 파일명)만 기록한다."""
+    calls = []
+
+    def fake_compute(prev_path, next_path):
+        calls.append((os.path.basename(prev_path), os.path.basename(next_path)))
+        return 0
+
+    monkeypatch.setattr(overlap, "compute_overlap_pages", fake_compute)
+    return calls
+
+
+def test_precompute_skips_overlap_across_a_number_gap(client, library, monkeypatch):
+    """GIVEN 회차가 250, 251, 303으로 저장되어 251과 303이 이어지지 않는 웹툰 (재스캔 뒤의 자동 사전 계산은 끈다)"""
+    db.set_setting("overlap_precompute_enabled", "false")
+    _add(library, 250, 251, 303)
+    client.post("/api/rescan")
+    calls = _record_overlap_calls(monkeypatch)
+    db.set_setting("overlap_precompute_enabled", "true")
+
+    """WHEN 회차 겹침을 사전 계산하면"""
+    asyncio.run(overlap.precompute_overlaps())
+
+    """THEN 이어진 250→251만 비교하고, 251→303은 비교하지 않는다"""
+    assert calls == [(f"250 {SERIES} 250화.zip", f"251 {SERIES} 251화.zip")]
