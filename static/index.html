@@ -506,8 +506,9 @@ function renderFilterTabs() {
 // ---------- 네트워크 드라이브 연결 상태 (관리자 화면 전용) ----------
 
 const DRIVE_POLL_MS = 15000;
-const DRIVE_STATE_LABELS = { unknown: "확인 중", ok: "연결됨", error: "연결 끊김", empty: "연결 끊김" };
+const DRIVE_STATE_LABELS = { unknown: "확인 중", ok: "연결됨", slow: "느림", error: "연결 끊김", empty: "연결 끊김" };
 const DRIVE_PROBLEMS = {
+  slow: "회차가 늦게 열리거나 안 열릴 수 있어요.<br>계속 안 열리면 Docker Desktop을 다시 시작해 주세요.",
   error: "이 태그의 웹툰은 지금 열리지 않을 수 있어요.<br>Docker Desktop을 다시 시작해 주세요.",
   empty: "폴더가 비어 있습니다. 볼륨을 다시 만들어 주세요(README의 클라우드 드라이브 연결).",
 };
@@ -529,8 +530,9 @@ function renderStorageBanner() {
   const lines = [...driveStatus]
     .filter(([, drive]) => drive.status in DRIVE_PROBLEMS)
     .map(([platform, drive]) =>
-      `<p><strong>${esc(platform)} 연결 끊김</strong> · ${esc(drive.since)}부터 · ${DRIVE_PROBLEMS[drive.status]}</p>`);
+      `<p><strong>${esc(platform)} ${drive.status === "slow" ? "읽기 느림" : "연결 끊김"}</strong> · ${esc(drive.since)}부터 · ${DRIVE_PROBLEMS[drive.status]}</p>`);
   banner.innerHTML = lines.join("");
+  banner.classList.toggle("slow", [...driveStatus.values()].every((d) => d.status !== "error" && d.status !== "empty"));
   banner.hidden = lines.length === 0;
 }
 
