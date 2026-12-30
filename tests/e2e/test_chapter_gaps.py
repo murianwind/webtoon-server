@@ -192,6 +192,12 @@ def _toggle_filter(page: Page, label: str) -> None:
     page.locator(".filter-tab", has_text=label).first.click()
 
 
+def _toggle_filter_and_wait_for_save(page: Page, label: str) -> None:
+    """필터 저장은 화면이 기다리지 않고 보내므로, 새로고침하기 전에 저장이 끝난 것을 확인한다."""
+    with page.expect_response(lambda r: r.request.method == "PUT" and "/api/settings/" in r.url):
+        _toggle_filter(page, label)
+
+
 def test_caught_up_gap_series_is_listed_only_under_all(gap_site, page: Page):
     """GIVEN 1-2-3-7 웹툰에서 이어지는 1~3화를 모두 읽어 끊긴 7화만 남은 목록 화면"""
     site, chapters, _ = gap_site
@@ -204,9 +210,9 @@ def test_caught_up_gap_series_is_listed_only_under_all(gap_site, page: Page):
 
     """THEN 읽지 않음·읽는 중·완독 어느 필터에도 나오지 않고"""
     for label in ("읽지 않음", "읽는 중", "완독"):
-        _toggle_filter(page, label)
+        _toggle_filter_and_wait_for_save(page, label)
         expect(card).to_have_count(0)
-        _toggle_filter(page, label)
+        _toggle_filter_and_wait_for_save(page, label)
 
     """AND 필터를 끄면(전체) 보인다"""
     expect(card).to_be_visible()
