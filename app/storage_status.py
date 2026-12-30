@@ -64,7 +64,9 @@ class DriveMonitor:
             return
         result = await self._read_once()
         if result in ("empty", "error") and self._reading.done():
-            result = await self._read_once()  # 한 번의 실패로는 끊김으로 보지 않는다
+            # 한 번의 실패로는 끊김으로 보지 않는다. 다시 읽어 확인하지 못하면(시간 초과 등) 앞의 실패를 확정한다
+            again = await self._read_once()
+            result = again if again in ("ok", "empty", "error") else result
         if result:
             self._record(result)
 

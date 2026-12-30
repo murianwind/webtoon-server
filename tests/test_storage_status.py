@@ -241,6 +241,23 @@ def test_bad_result_is_confirmed_with_one_more_read(tmp_path, outputs, expected)
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("first", ["error", "empty"])
+def test_bad_result_stands_when_the_second_read_times_out(tmp_path, first):
+    """초록이던 드라이브에서 읽기 실패 뒤 재확인이 멈추면, 앞의 실패를 버리지 않는다."""
+
+    async def scenario():
+        started = []
+        monitor = _scripted_monitor(tmp_path, ["ok", first, None], started)
+
+        async def body():
+            await _wait_for(lambda: monitor.status == first)
+            assert len(started) == 3
+
+        await _run_while(monitor, body, started)
+
+    asyncio.run(scenario())
+
+
 def test_slow_only_after_three_timeouts_in_a_row(tmp_path):
     """시간 초과 2번 뒤 정상이면 횟수를 다시 센다. 그 전까지는 앞 상태를 그대로 둔다."""
 

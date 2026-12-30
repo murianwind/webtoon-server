@@ -78,3 +78,11 @@ def test_slow_drive_shows_yellow_dot_and_banner(webtoon_site, page: Page, drives
     expect(page.locator(BANNER)).to_contain_text("네이버 읽기 느림")
     expect(page.locator(BANNER)).to_contain_text("12-30 08:31부터")
     expect(page.locator(BANNER)).not_to_contain_text("연결 끊김")
+
+
+def test_banner_stays_red_when_one_drive_is_slow_and_another_disconnected(webtoon_site, page: Page, drives):
+    drives.extend([_drive("네이버", "slow"), _drive("카카오", "error")])
+    page.goto(webtoon_site)
+
+    expect(page.locator(BANNER + " p")).to_have_count(2)
+    expect(page.locator(BANNER)).not_to_have_class("storage-banner slow")
